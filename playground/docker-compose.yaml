@@ -1,0 +1,83 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: dnsaas
+      POSTGRES_PASSWORD: dnsaas
+      POSTGRES_DB: dnsaas
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dnsaas"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: Dockerfile.migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: dnsaas
+      DB_PASSWORD: dnsaas
+      DB_NAME: dnsaas
+      DB_SSL_MODE: disable
+    command: ["-direction", "up"]
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile.api
+    ports:
+      - "8080:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      HTTP_ADDR: ":8080"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: dnsaas
+      DB_PASSWORD: dnsaas
+      DB_NAME: dnsaas
+      DB_SSL_MODE: disable
+      DNS_SECONDARY_SERVERS: "bind9:53"
+
+  xfrer:
+    build:
+      context: ..
+      dockerfile: Dockerfile.xfrer
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      XFRER_LISTEN_ADDR: ":53"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: dnsaas
+      DB_PASSWORD: dnsaas
+      DB_NAME: dnsaas
+      DB_SSL_MODE: disable
+      XFRER_ALLOWED_CLIENTS: ""
+
+  bind9:
+    image: internetsystemsconsortium/bind9:9.20
+    depends_on:
+      - xfrer
+    ports:
+      - "1053:53/tcp"
+      - "1053:53/udp"
+    volumes:
+      - ./bind9/named.conf:/etc/bind/named.conf:ro
+      - bind9-cache:/var/cache/bind
+
+volumes:
+  pgdata:
+  bind9-cache:

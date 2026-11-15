@@ -1,0 +1,620 @@
+openapi: "3.0.3"
+info:
+  title: DNSaaS API
+  version: "1.0.0"
+  description: DNS as a Service - Zone and RecordSet management API
+
+servers:
+  - url: /v1
+
+paths:
+  # ── Tenant-scoped Zone routes ──
+  /zones:
+    get:
+      operationId: listZones
+      summary: List zones for the current tenant
+      tags: [Zones]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Zone list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: createZone
+      summary: Create a new zone
+      tags: [Zones]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateZoneRequest"
+      responses:
+        "201":
+          description: Zone created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /zones/{zoneID}:
+    parameters:
+      - $ref: "#/components/parameters/XTenantID"
+      - $ref: "#/components/parameters/ZoneID"
+    get:
+      operationId: getZone
+      summary: Get zone details
+      tags: [Zones]
+      responses:
+        "200":
+          description: Zone details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateZone
+      summary: Update zone
+      tags: [Zones]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateZoneRequest"
+      responses:
+        "200":
+          description: Zone updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: deleteZone
+      summary: Delete zone
+      tags: [Zones]
+      responses:
+        "204":
+          description: Zone deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── RecordSet routes ──
+  /zones/{zoneID}/recordsets:
+    parameters:
+      - $ref: "#/components/parameters/XTenantID"
+      - $ref: "#/components/parameters/ZoneID"
+    get:
+      operationId: listRecordSets
+      summary: List record sets in a zone
+      tags: [RecordSets]
+      parameters:
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: RecordSet list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSetListResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createRecordSet
+      summary: Create a record set
+      tags: [RecordSets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRecordSetRequest"
+      responses:
+        "201":
+          description: RecordSet created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSetResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /zones/{zoneID}/recordsets/{recordSetID}:
+    parameters:
+      - $ref: "#/components/parameters/XTenantID"
+      - $ref: "#/components/parameters/ZoneID"
+      - $ref: "#/components/parameters/RecordSetID"
+    get:
+      operationId: getRecordSet
+      summary: Get record set details
+      tags: [RecordSets]
+      responses:
+        "200":
+          description: RecordSet details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSetResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateRecordSet
+      summary: Update record set
+      tags: [RecordSets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRecordSetRequest"
+      responses:
+        "200":
+          description: RecordSet updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSetResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteRecordSet
+      summary: Delete record set
+      tags: [RecordSets]
+      responses:
+        "204":
+          description: RecordSet deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Admin routes ──
+  /admin/tenants:
+    get:
+      operationId: listTenants
+      summary: List all tenants (admin only)
+      tags: [Admin]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Tenant list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantListResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createTenant
+      summary: Create a tenant (admin only)
+      tags: [Admin]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTenantRequest"
+      responses:
+        "201":
+          description: Tenant created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /admin/tenants/{tenantID}:
+    parameters:
+      - $ref: "#/components/parameters/XTenantID"
+      - $ref: "#/components/parameters/TenantID"
+    get:
+      operationId: getTenant
+      summary: Get tenant details (admin only)
+      tags: [Admin]
+      responses:
+        "200":
+          description: Tenant details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateTenant
+      summary: Update tenant (admin only)
+      tags: [Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTenantRequest"
+      responses:
+        "200":
+          description: Tenant updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteTenant
+      summary: Delete tenant (admin only)
+      tags: [Admin]
+      responses:
+        "204":
+          description: Tenant deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /admin/zones:
+    get:
+      operationId: listAllZones
+      summary: List all zones across tenants (admin only)
+      tags: [Admin]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: All zones
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneListResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+components:
+  parameters:
+    XTenantID:
+      name: X-Tenant-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ZoneID:
+      name: zoneID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RecordSetID:
+      name: recordSetID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TenantID:
+      name: tenantID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        default: 0
+        minimum: 0
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        default: 20
+        minimum: 1
+        maximum: 100
+
+  schemas:
+    # ── Error ──
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    # ── SOA ──
+    SOAParams:
+      type: object
+      properties:
+        primary_ns:
+          type: string
+        admin_email:
+          type: string
+        refresh:
+          type: integer
+          format: int32
+        retry:
+          type: integer
+          format: int32
+        expire:
+          type: integer
+          format: int32
+        minimum_ttl:
+          type: integer
+          format: int32
+
+    # ── Zone ──
+    CreateZoneRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: "FQDN, e.g. example.com."
+        soa:
+          $ref: "#/components/schemas/SOAParams"
+
+    UpdateZoneRequest:
+      type: object
+      properties:
+        soa:
+          $ref: "#/components/schemas/SOAParams"
+
+    ZoneResponse:
+      type: object
+      required: [id, tenant_id, name, status, soa_serial, soa, version, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        status:
+          type: string
+          enum: [ACTIVE, PENDING, ERROR, DELETED]
+        soa_serial:
+          type: integer
+          format: int64
+        soa:
+          $ref: "#/components/schemas/SOAParams"
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ZoneListResponse:
+      type: object
+      required: [zones, total_count, offset, limit]
+      properties:
+        zones:
+          type: array
+          items:
+            $ref: "#/components/schemas/ZoneResponse"
+        total_count:
+          type: integer
+          format: int64
+        offset:
+          type: integer
+        limit:
+          type: integer
+
+    # ── Record ──
+    Record:
+      type: object
+      required: [value]
+      properties:
+        value:
+          type: string
+        priority:
+          type: integer
+          format: int32
+          description: "MX/SRV priority"
+
+    # ── RecordSet ──
+    CreateRecordSetRequest:
+      type: object
+      required: [name, type, records]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          enum: [A, AAAA, CNAME, MX, TXT, NS, SRV, PTR, CAA]
+        ttl:
+          type: integer
+          format: int32
+          default: 300
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/Record"
+          minItems: 1
+
+    UpdateRecordSetRequest:
+      type: object
+      required: [records]
+      properties:
+        ttl:
+          type: integer
+          format: int32
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/Record"
+          minItems: 1
+
+    RecordSetResponse:
+      type: object
+      required: [id, zone_id, name, type, ttl, records, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        zone_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        type:
+          type: string
+        ttl:
+          type: integer
+          format: int32
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/Record"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    RecordSetListResponse:
+      type: object
+      required: [record_sets, total_count, offset, limit]
+      properties:
+        record_sets:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecordSetResponse"
+        total_count:
+          type: integer
+          format: int64
+        offset:
+          type: integer
+        limit:
+          type: integer
+
+    # ── Tenant ──
+    CreateTenantRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+          default: ""
+        is_admin:
+          type: boolean
+          default: false
+
+    UpdateTenantRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        is_admin:
+          type: boolean
+
+    TenantResponse:
+      type: object
+      required: [id, name, description, is_admin, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        is_admin:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    TenantListResponse:
+      type: object
+      required: [tenants, total_count, offset, limit]
+      properties:
+        tenants:
+          type: array
+          items:
+            $ref: "#/components/schemas/TenantResponse"
+        total_count:
+          type: integer
+          format: int64
+        offset:
+          type: integer
+        limit:
+          type: integer
+
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Unauthorized
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Forbidden
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"

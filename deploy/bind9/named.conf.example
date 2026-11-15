@@ -1,0 +1,19 @@
+// Example BIND9 slave configuration for DNSaaS
+// Place this in /etc/bind/named.conf.local on the BIND9 VM
+
+// The XFRer (hidden primary) address
+masters xfrer {
+    10.0.1.100;  // Replace with actual XFRer IP
+};
+
+// Example zone configuration
+// Add a zone block for each zone managed by DNSaaS
+zone "example.com" {
+    type slave;
+    masters { xfrer; };
+    file "/var/cache/bind/db.example.com";
+    allow-notify { xfrer; };
+};
+
+// For dynamic zone discovery, consider using catalog zones (BIND 9.11+)
+// or automating named.conf generation from the DNSaaS API

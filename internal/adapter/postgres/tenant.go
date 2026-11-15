@@ -1,0 +1,142 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+
+	"github.com/Zu-rin/dns-recordset-api/internal/domain"
+)
+
+type tenantRow struct {
+	ID          string    `db:"id"`
+	Name        string    `db:"name"`
+	Description string    `db:"description"`
+	IsAdmin     bool      `db:"is_admin"`
+	CreatedAt   time.Time `db:"created_at"`
+	UpdatedAt   time.Time `db:"updated_at"`
+}
+
+func (r *tenantRow) toDomain() *domain.Tenant {
+	return &domain.Tenant{
+		ID:          domain.TenantID(r.ID),
+		Name:        r.Name,
+		Description: r.Description,
+		IsAdmin:     r.IsAdmin,
+		CreatedAt:   r.CreatedAt,
+		UpdatedAt:   r.UpdatedAt,
+	}
+}
+
+type TenantRepository struct {
+	db *sqlx.DB
+}
+
+func NewTenantRepository(db *sqlx.DB) *TenantRepository {
+	return &TenantRepository{db: db}
+}
+
+func (r *TenantRepository) Create(ctx context.Context, tenant *domain.Tenant) error {
+	if tenant.ID == "" {
+		tenant.ID = domain.TenantID(uuid.Must(uuid.NewV7()).String())
+	}
+	now := time.Now()
+	tenant.CreatedAt = now
+	tenant.UpdatedAt = now
+
+	exec := getExecutor(ctx, r.db)
+	_, err := sqlx.NamedExecContext(ctx, exec,
+		`INSERT INTO tenants (id, name, description, is_admin, created_at, updated_at)
+		 VALUES (:id, :name, :description, :is_admin, :created_at, :updated_at)`,
+		&tenantRow{
+			ID:          string(tenant.ID),
+			Name:        tenant.Name,
+			Description: tenant.Description,
+			IsAdmin:     tenant.IsAdmin,
+			CreatedAt:   tenant.CreatedAt,
+			UpdatedAt:   tenant.UpdatedAt,
+		})
+	if err != nil {
+		return fmt.Errorf("failed to create tenant: %w", err)
+	}
+	return nil
+}
+
+func (r *TenantRepository) GetByID(ctx context.Context, id domain.TenantID) (*domain.Tenant, error) {
+	exec := getExecutor(ctx, r.db)
+	var row tenantRow
+	err := sqlx.GetContext(ctx, exec, &row,
+		`SELECT id, name, description, is_admin, created_at, updated_at FROM tenants WHERE id = $1`, string(id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("failed to get tenant: %w", err)
+	}
+	return row.toDomain(), nil
+}
+
+func (r *TenantRepository) List(ctx context.Context, offset, limit int) ([]*domain.Tenant, int64, error) {
+	exec := getExecutor(ctx, r.db)
+
+	var total int64
+	if err := sqlx.GetContext(ctx, exec, &total, `SELECT COUNT(*) FROM tenants`); err != nil {
+		return nil, 0, fmt.Errorf("failed to count tenants: %w", err)
+	}
+
+	var rows []tenantRow
+	if err := sqlx.SelectContext(ctx, exec, &rows,
+		`SELECT id, name, description, is_admin, created_at, updated_at FROM tenants ORDER BY created_at LIMIT $1 OFFSET $2`,
+		limit, offset); err != nil {
+		return nil, 0, fmt.Errorf("failed to list tenants: %w", err)
+	}
+
+	tenants := make([]*domain.Tenant, len(rows))
+	for i, row := range rows {
+		tenants[i] = row.toDomain()
+	}
+	return tenants, total, nil
+}
+
+func (r *TenantRepository) Update(ctx context.Context, tenant *domain.Tenant) error {
+	tenant.UpdatedAt = time.Now()
+	exec := getExecutor(ctx, r.db)
+	result, err := sqlx.NamedExecContext(ctx, exec,
+		`UPDATE tenants SET name = :name, description = :description, is_admin = :is_admin, updated_at = :updated_at
+		 WHERE id = :id`,
+		&tenantRow{
+			ID:          string(tenant.ID),
+			Name:        tenant.Name,
+			Description: tenant.Description,
+			IsAdmin:     tenant.IsAdmin,
+			UpdatedAt:   tenant.UpdatedAt,
+		})
+	if err != nil {
+		return fmt.Errorf("failed to update tenant: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (r *TenantRepository) Delete(ctx context.Context, id domain.TenantID) error {
+	exec := getExecutor(ctx, r.db)
+	result, err := sqlx.NamedExecContext(ctx, exec,
+		`DELETE FROM tenants WHERE id = :id`,
+		map[string]interface{}{"id": string(id)})
+	if err != nil {
+		return fmt.Errorf("failed to delete tenant: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
