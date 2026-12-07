@@ -1,0 +1,20 @@
+# Build output
+/bin/
+
+# Test and coverage output
+*.out
+*.test
+coverage.*
+
+# Python
+__pycache__/
+
+# Local environment and editors
+.env
+.env.*
+.idea/
+.vscode/
+.DS_Store
+.claude/settings.local.json
+# Personal instructions for Claude Code
+CLAUDE.local.md

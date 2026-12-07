@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: make lint
+
+  generate:
+    # The generated API code must match api/openapi.yaml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make generate
+      - run: git diff --exit-code
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dig
+        run: sudo apt-get update && sudo apt-get install -y dnsutils
+      - name: Start playground
+        run: make playground-up
+      - name: Wait for API
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf localhost:8080/healthz && exit 0
+            sleep 2
+          done
+          exit 1
+      - name: Run E2E test
+        run: make playground-test
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose -f playground/docker-compose.yaml logs
+      - name: Stop playground
+        if: always()
+        run: make playground-down

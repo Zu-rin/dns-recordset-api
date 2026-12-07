@@ -155,6 +155,16 @@ func (r *ZoneRepository) ListAll(ctx context.Context, offset, limit int) ([]*dom
 	return zones, total, nil
 }
 
+func (r *ZoneRepository) HasZones(ctx context.Context, tenantID domain.TenantID) (bool, error) {
+	var exists bool
+	if err := sqlx.GetContext(ctx, getExecutor(ctx, r.db), &exists,
+		`SELECT EXISTS (SELECT 1 FROM zones WHERE tenant_id = $1 AND status != 'DELETED')`,
+		string(tenantID)); err != nil {
+		return false, fmt.Errorf("failed to check zones of tenant: %w", err)
+	}
+	return exists, nil
+}
+
 // nextSerialSQL is domain.NextSerial evaluated on the locked row.
 // epochParam is the placeholder holding the Unix time of now.
 func nextSerialSQL(epochParam string) string {

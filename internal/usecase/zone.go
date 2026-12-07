@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -15,6 +16,7 @@ import (
 // ZoneUseCase manages zones. Creating or deleting a zone changes the members of
 // the catalog zone, which is how secondaries learn which zones to serve.
 type ZoneUseCase struct {
+	tenantRepo  repository.TenantRepository
 	zoneRepo    repository.ZoneRepository
 	catalogRepo repository.CatalogRepository
 	txManager   repository.TransactionManager
@@ -25,6 +27,7 @@ type ZoneUseCase struct {
 
 // catalogZone must be a lowercase FQDN.
 func NewZoneUseCase(
+	tenantRepo repository.TenantRepository,
 	zoneRepo repository.ZoneRepository,
 	catalogRepo repository.CatalogRepository,
 	txManager repository.TransactionManager,
@@ -33,6 +36,7 @@ func NewZoneUseCase(
 	logger *slog.Logger,
 ) *ZoneUseCase {
 	return &ZoneUseCase{
+		tenantRepo:  tenantRepo,
 		zoneRepo:    zoneRepo,
 		catalogRepo: catalogRepo,
 		txManager:   txManager,
@@ -54,6 +58,13 @@ func (u *ZoneUseCase) Create(ctx context.Context, tenantID domain.TenantID, zone
 	zone.TenantID = tenantID
 
 	return u.changeCatalog(ctx, func(ctx context.Context) error {
+		// Keeps the tenant from being deleted until the zone is committed
+		if err := u.tenantRepo.LockForShare(ctx, tenantID); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return fmt.Errorf("%w: tenant does not exist", domain.ErrForbidden)
+			}
+			return err
+		}
 		return u.zoneRepo.Create(ctx, zone)
 	})
 }

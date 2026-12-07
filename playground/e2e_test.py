@@ -133,8 +133,9 @@ def main():
         raise TestFailure(f"admin tenant is not admin: {admin}")
 
     section("Create tenant and zone")
+    tenant_name = f"demo-{time.time_ns()}"
     tenant_id = api("POST", "/admin/tenants", ADMIN_TENANT_ID, {
-        "name": f"demo-{time.time_ns()}", "description": "E2E tenant",
+        "name": tenant_name, "description": "E2E tenant",
     })["id"]
     zone = api("POST", "/zones", tenant_id, {
         "name": ZONE,
@@ -231,8 +232,22 @@ def main():
     wait_for_serial(zone["soa_serial"])
     # Records of the deleted zone must not come back
     wait_for("www.example.com", "A", [])
+
+    section("Tenant with zones cannot be deleted")
+    api("DELETE", f"/admin/tenants/{tenant_id}", ADMIN_TENANT_ID, expect=409)
+    print("  OK  409 while a zone remains")
+
+    section("Delete re-created zone")
     api("DELETE", f"/zones/{new_id}", tenant_id, expect=204)
     wait_for_status(ZONE, "SOA", "REFUSED")
+
+    section("Delete tenant")
+    api("DELETE", f"/admin/tenants/{tenant_id}", ADMIN_TENANT_ID, expect=204)
+    api("GET", f"/admin/tenants/{tenant_id}", ADMIN_TENANT_ID, expect=404)
+    api("POST", "/zones", tenant_id, {"name": ZONE}, expect=403)
+    reused = api("POST", "/admin/tenants", ADMIN_TENANT_ID, {"name": tenant_name, "description": "reused name"})
+    api("DELETE", f"/admin/tenants/{reused['id']}", ADMIN_TENANT_ID, expect=204)
+    print("  OK  deleted; zone creation 403; name reusable")
 
     print("\nAll checks passed.")
 

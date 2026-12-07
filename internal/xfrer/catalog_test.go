@@ -56,8 +56,9 @@ func (s stubZoneRepo) ListByTenant(context.Context, domain.TenantID, int, int) (
 func (s stubZoneRepo) ListAll(context.Context, int, int) ([]*domain.Zone, int64, error) {
 	return nil, 0, nil
 }
-func (s stubZoneRepo) Update(context.Context, *domain.Zone, time.Time) error { return nil }
-func (s stubZoneRepo) Delete(context.Context, domain.ZoneID) error           { return nil }
+func (s stubZoneRepo) HasZones(context.Context, domain.TenantID) (bool, error) { return false, nil }
+func (s stubZoneRepo) Update(context.Context, *domain.Zone, time.Time) error   { return nil }
+func (s stubZoneRepo) Delete(context.Context, domain.ZoneID) error             { return nil }
 func (s stubZoneRepo) BumpSerial(context.Context, domain.ZoneID, time.Time) (uint32, error) {
 	return 0, nil
 }

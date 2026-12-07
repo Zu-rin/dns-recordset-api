@@ -74,6 +74,10 @@ Key design decisions and their rationale. See `architecture.md` for the overall 
 - **Decision**: All tenants share one schema. Each use case checks `tenant_id` ownership.
 - **Why**: It is simple to operate and scales to many tenants without managing a schema or DB per tenant.
 
+### Tenant deletion requires no zones
+- **Decision**: Deleting a tenant that still has zones returns 409. A tenant without zones is soft deleted, and its name becomes available again. Zone creation and tenant deletion lock the tenant row, so a zone is never created for a tenant being deleted.
+- **Why**: Deleting the zones implicitly would make one admin call take a tenant's zones off the secondaries. Requiring the tenant to delete them first keeps that an explicit step. The row stays because the soft deleted zones reference it.
+
 ### Placeholder authentication
 - **Decision**: The tenant is identified by the `X-Tenant-ID` header. Admin routes additionally require `is_admin` through operation-level middleware.
 - **Why**: It keeps authentication out of the core design for now. The header can later be replaced with JWT or similar without changing the use cases.

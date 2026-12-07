@@ -62,8 +62,8 @@ func main() {
 	}
 
 	// Use cases
-	tenantUC := usecase.NewTenantUseCase(tenantRepo)
-	zoneUC := usecase.NewZoneUseCase(zoneRepo, catalogRepo, txManager, zoneNotifier, cfg.DNS.CatalogZone, logger)
+	tenantUC := usecase.NewTenantUseCase(tenantRepo, zoneRepo, txManager)
+	zoneUC := usecase.NewZoneUseCase(tenantRepo, zoneRepo, catalogRepo, txManager, zoneNotifier, cfg.DNS.CatalogZone, logger)
 	recordSetUC := usecase.NewRecordSetUseCase(recordSetRepo, zoneRepo, txManager, zoneNotifier, logger)
 
 	if err := tenantUC.EnsureAdmins(context.Background(), adminTenants(cfg.AdminTenants)); err != nil {

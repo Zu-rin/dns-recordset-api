@@ -13,7 +13,7 @@ Go-based DNS as a Service. Manages DNS zones and record sets via REST API, with 
        v
   +----------+       DNS NOTIFY (UDP)      +-------------+
   | API      |-----------------------------| BIND9       |
-  | (K8s)    |                             | Slaves (VM) |
+  | (K8s)    |                             | secondaries |
   +----+-----+                             +------+------+
        |                                          |
        | R/W                               AXFR   |
@@ -127,7 +127,7 @@ Rejected: unparsable values, duplicates, more than one CNAME, CNAME at the apex.
 PostgreSQL. Other DBs can be added as new adapters behind the repository interfaces.
 
 ```sql
-tenants     -> id, name, description, is_admin
+tenants     -> id, name(UNIQUE while not deleted), description, is_admin, deleted_at
 zones       -> id, tenant_id, name(UNIQUE while not DELETED), status, soa_*, version
 catalog     -> soa_serial (single row)
 record_sets -> id, zone_id, name, type, ttl, version, UNIQUE(zone_id, name, type)
@@ -168,6 +168,8 @@ A mismatch returns 409. Record set changes do not change the zone version.
 ### Multi-tenancy
 
 Shared DB + row-level filtering via `tenant_id`. Auth placeholder: `X-Tenant-ID` header, replaceable with JWT middleware.
+
+A tenant can be deleted only when it has no zones left (409 otherwise). It is soft deleted, since its deleted zones still reference it, and its name can be reused. A deleted tenant cannot create zones (403), and a deleted admin loses admin access until the API restarts and restores it from the config file.
 
 Admin routes require an existing admin tenant. On startup the API reads `admin_tenants` from its config file and creates them, or overwrites name, description and `is_admin` of the tenant with the same ID. Admin tenants not in the file are left unchanged.
 

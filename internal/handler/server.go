@@ -46,6 +46,8 @@ func writeErr(ctx echo.Context, err error) error {
 		return ctx.JSON(http.StatusForbidden, api.ErrorResponse{Error: err.Error()})
 	case errors.Is(err, domain.ErrInvalidInput):
 		return ctx.JSON(http.StatusBadRequest, api.ErrorResponse{Error: err.Error()})
+	case errors.Is(err, domain.ErrTenantHasZones):
+		return ctx.JSON(http.StatusConflict, api.ErrorResponse{Error: err.Error()})
 	case errors.Is(err, domain.ErrVersionConflict):
 		return ctx.JSON(http.StatusConflict, api.ErrorResponse{Error: err.Error()})
 	case errors.Is(err, domain.ErrZoneNotActive):

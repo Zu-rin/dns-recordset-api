@@ -71,7 +71,7 @@ func (r *TenantRepository) GetByID(ctx context.Context, id domain.TenantID) (*do
 	exec := getExecutor(ctx, r.db)
 	var row tenantRow
 	err := sqlx.GetContext(ctx, exec, &row,
-		`SELECT id, name, description, is_admin, created_at, updated_at FROM tenants WHERE id = $1`, string(id))
+		`SELECT id, name, description, is_admin, created_at, updated_at FROM tenants WHERE id = $1 AND deleted_at IS NULL`, string(id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
@@ -85,13 +85,13 @@ func (r *TenantRepository) List(ctx context.Context, offset, limit int) ([]*doma
 	exec := getExecutor(ctx, r.db)
 
 	var total int64
-	if err := sqlx.GetContext(ctx, exec, &total, `SELECT COUNT(*) FROM tenants`); err != nil {
+	if err := sqlx.GetContext(ctx, exec, &total, `SELECT COUNT(*) FROM tenants WHERE deleted_at IS NULL`); err != nil {
 		return nil, 0, fmt.Errorf("failed to count tenants: %w", err)
 	}
 
 	var rows []tenantRow
 	if err := sqlx.SelectContext(ctx, exec, &rows,
-		`SELECT id, name, description, is_admin, created_at, updated_at FROM tenants ORDER BY created_at LIMIT $1 OFFSET $2`,
+		`SELECT id, name, description, is_admin, created_at, updated_at FROM tenants WHERE deleted_at IS NULL ORDER BY created_at LIMIT $1 OFFSET $2`,
 		limit, offset); err != nil {
 		return nil, 0, fmt.Errorf("failed to list tenants: %w", err)
 	}
@@ -108,7 +108,7 @@ func (r *TenantRepository) Update(ctx context.Context, tenant *domain.Tenant) er
 	exec := getExecutor(ctx, r.db)
 	result, err := sqlx.NamedExecContext(ctx, exec,
 		`UPDATE tenants SET name = :name, description = :description, is_admin = :is_admin, updated_at = :updated_at
-		 WHERE id = :id`,
+		 WHERE id = :id AND deleted_at IS NULL`,
 		&tenantRow{
 			ID:          string(tenant.ID),
 			Name:        tenant.Name,
@@ -128,9 +128,9 @@ func (r *TenantRepository) Update(ctx context.Context, tenant *domain.Tenant) er
 
 func (r *TenantRepository) Delete(ctx context.Context, id domain.TenantID) error {
 	exec := getExecutor(ctx, r.db)
-	result, err := sqlx.NamedExecContext(ctx, exec,
-		`DELETE FROM tenants WHERE id = :id`,
-		map[string]interface{}{"id": string(id)})
+	result, err := exec.ExecContext(ctx,
+		`UPDATE tenants SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`,
+		string(id))
 	if err != nil {
 		return fmt.Errorf("failed to delete tenant: %w", err)
 	}
@@ -147,10 +147,32 @@ func (r *TenantRepository) EnsureAdmin(ctx context.Context, tenant *domain.Tenan
 		`INSERT INTO tenants (id, name, description, is_admin, created_at, updated_at)
 		 VALUES ($1, $2, $3, TRUE, NOW(), NOW())
 		 ON CONFLICT (id) DO UPDATE SET
-		   name = EXCLUDED.name, description = EXCLUDED.description, is_admin = TRUE, updated_at = NOW()`,
+		   name = EXCLUDED.name, description = EXCLUDED.description, is_admin = TRUE,
+		   deleted_at = NULL, updated_at = NOW()`,
 		string(tenant.ID), tenant.Name, tenant.Description)
 	if err != nil {
 		return wrapWriteErr("failed to ensure admin tenant", err)
+	}
+	return nil
+}
+
+func (r *TenantRepository) LockForUpdate(ctx context.Context, id domain.TenantID) error {
+	return r.lock(ctx, id, "FOR UPDATE")
+}
+
+func (r *TenantRepository) LockForShare(ctx context.Context, id domain.TenantID) error {
+	return r.lock(ctx, id, "FOR SHARE")
+}
+
+func (r *TenantRepository) lock(ctx context.Context, id domain.TenantID, mode string) error {
+	var locked string
+	err := sqlx.GetContext(ctx, getExecutor(ctx, r.db), &locked,
+		`SELECT id FROM tenants WHERE id = $1 AND deleted_at IS NULL `+mode, string(id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrNotFound
+		}
+		return fmt.Errorf("failed to lock tenant: %w", err)
 	}
 	return nil
 }

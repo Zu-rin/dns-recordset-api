@@ -3,6 +3,9 @@ info:
   title: DNSaaS API
   version: "1.0.0"
   description: DNS as a Service - Zone and RecordSet management API
+  license:
+    name: MIT
+    url: https://github.com/Zu-rin/dns-recordset-api/blob/main/LICENSE
 
 servers:
   - url: /v1
@@ -50,6 +53,8 @@ paths:
                 $ref: "#/components/schemas/ZoneResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
 
@@ -283,6 +288,9 @@ paths:
           description: Tenant deleted
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          # The tenant still has zones. Delete them first.
+          $ref: "#/components/responses/Conflict"
 
   /admin/zones:
     get:

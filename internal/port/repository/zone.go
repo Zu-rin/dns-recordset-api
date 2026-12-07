@@ -14,6 +14,8 @@ type ZoneRepository interface {
 	GetByID(ctx context.Context, id domain.ZoneID) (*domain.Zone, error)
 	ListByTenant(ctx context.Context, tenantID domain.TenantID, offset, limit int) ([]*domain.Zone, int64, error)
 	ListAll(ctx context.Context, offset, limit int) ([]*domain.Zone, int64, error)
+	// HasZones reports whether the tenant has zones that are not deleted.
+	HasZones(ctx context.Context, tenantID domain.TenantID) (bool, error)
 
 	// Update saves the SOA params if zone.Version matches, then bumps the serial
 	// and version. zone receives the new serial, version and updated_at.

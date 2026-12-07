@@ -10,10 +10,16 @@ import (
 
 type TenantUseCase struct {
 	tenantRepo repository.TenantRepository
+	zoneRepo   repository.ZoneRepository
+	txManager  repository.TransactionManager
 }
 
-func NewTenantUseCase(tenantRepo repository.TenantRepository) *TenantUseCase {
-	return &TenantUseCase{tenantRepo: tenantRepo}
+func NewTenantUseCase(
+	tenantRepo repository.TenantRepository,
+	zoneRepo repository.ZoneRepository,
+	txManager repository.TransactionManager,
+) *TenantUseCase {
+	return &TenantUseCase{tenantRepo: tenantRepo, zoneRepo: zoneRepo, txManager: txManager}
 }
 
 func (u *TenantUseCase) Create(ctx context.Context, tenant *domain.Tenant) error {
@@ -32,8 +38,22 @@ func (u *TenantUseCase) Update(ctx context.Context, tenant *domain.Tenant) error
 	return u.tenantRepo.Update(ctx, tenant)
 }
 
+// Delete deletes a tenant that has no zones left. Its deleted zones stay, so the tenant is soft deleted.
 func (u *TenantUseCase) Delete(ctx context.Context, id domain.TenantID) error {
-	return u.tenantRepo.Delete(ctx, id)
+	return u.txManager.WithTransaction(ctx, func(ctx context.Context) error {
+		// Lock before the check: it waits for zones being created to commit, so they are counted
+		if err := u.tenantRepo.LockForUpdate(ctx, id); err != nil {
+			return err
+		}
+		hasZones, err := u.zoneRepo.HasZones(ctx, id)
+		if err != nil {
+			return err
+		}
+		if hasZones {
+			return domain.ErrTenantHasZones
+		}
+		return u.tenantRepo.Delete(ctx, id)
+	})
 }
 
 // EnsureAdmins registers the configured admin tenants. Tenants that are admin in the DB but not listed stay unchanged.

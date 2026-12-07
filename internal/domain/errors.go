@@ -9,4 +9,5 @@ var (
 	ErrInvalidInput    = errors.New("invalid input")
 	ErrVersionConflict = errors.New("version conflict, resource was modified")
 	ErrZoneNotActive   = errors.New("zone is not in active state")
+	ErrTenantHasZones  = errors.New("tenant still has zones")
 )

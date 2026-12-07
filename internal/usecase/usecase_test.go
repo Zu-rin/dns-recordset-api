@@ -46,6 +46,9 @@ func (f *fakeZoneRepo) ListByTenant(context.Context, domain.TenantID, int, int) 
 func (f *fakeZoneRepo) ListAll(context.Context, int, int) ([]*domain.Zone, int64, error) {
 	return nil, 0, nil
 }
+func (f *fakeZoneRepo) HasZones(_ context.Context, tenantID domain.TenantID) (bool, error) {
+	return f.zone != nil && f.zone.TenantID == tenantID && f.zone.Status != domain.ZoneStatusDeleted, nil
+}
 func (f *fakeZoneRepo) Update(_ context.Context, zone *domain.Zone, _ time.Time) error {
 	if zone.Version != f.zone.Version {
 		return domain.ErrVersionConflict
@@ -67,6 +70,41 @@ func (f *fakeZoneRepo) BumpSerial(context.Context, domain.ZoneID, time.Time) (ui
 func (f *fakeZoneRepo) GetForTransfer(context.Context, string) (*domain.Zone, []*domain.RecordSet, error) {
 	return nil, nil, domain.ErrNotFound
 }
+
+// fakeTenantRepo knows tenantA and tenantB. Deleted tenants are removed from the map.
+type fakeTenantRepo struct {
+	live    map[domain.TenantID]bool
+	deleted []domain.TenantID
+}
+
+func (f *fakeTenantRepo) Create(context.Context, *domain.Tenant) error { return nil }
+func (f *fakeTenantRepo) GetByID(_ context.Context, id domain.TenantID) (*domain.Tenant, error) {
+	if !f.live[id] {
+		return nil, domain.ErrNotFound
+	}
+	return &domain.Tenant{ID: id}, nil
+}
+func (f *fakeTenantRepo) List(context.Context, int, int) ([]*domain.Tenant, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeTenantRepo) Update(context.Context, *domain.Tenant) error { return nil }
+func (f *fakeTenantRepo) Delete(_ context.Context, id domain.TenantID) error {
+	if !f.live[id] {
+		return domain.ErrNotFound
+	}
+	delete(f.live, id)
+	f.deleted = append(f.deleted, id)
+	return nil
+}
+func (f *fakeTenantRepo) LockForUpdate(ctx context.Context, id domain.TenantID) error {
+	_, err := f.GetByID(ctx, id)
+	return err
+}
+func (f *fakeTenantRepo) LockForShare(ctx context.Context, id domain.TenantID) error {
+	_, err := f.GetByID(ctx, id)
+	return err
+}
+func (f *fakeTenantRepo) EnsureAdmin(context.Context, *domain.Tenant) error { return nil }
 
 type fakeCatalogRepo struct{ serial uint32 }
 
@@ -155,16 +193,19 @@ func (f *fakeNotifier) expectNone(t *testing.T) {
 const catalogZone = "catalog.dnsaas.internal."
 
 type fixture struct {
+	tenants  *fakeTenantRepo
 	catalog  *fakeCatalogRepo
 	zones    *fakeZoneRepo
 	sets     *fakeRecordSetRepo
 	notifier *fakeNotifier
+	tenantUC *TenantUseCase
 	zoneUC   *ZoneUseCase
 	rsUC     *RecordSetUseCase
 }
 
 func newFixture() *fixture {
 	f := &fixture{
+		tenants: &fakeTenantRepo{live: map[domain.TenantID]bool{tenantA: true, tenantB: true}},
 		catalog: &fakeCatalogRepo{serial: 500},
 		zones: &fakeZoneRepo{
 			zone:   &domain.Zone{ID: zoneID, TenantID: tenantA, Name: "example.com.", Status: domain.ZoneStatusActive, Version: 3},
@@ -177,7 +218,8 @@ func newFixture() *fixture {
 		notifier: &fakeNotifier{ch: make(chan notification, 4)},
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	f.zoneUC = NewZoneUseCase(f.zones, f.catalog, passthroughTx{}, f.notifier, catalogZone, logger)
+	f.tenantUC = NewTenantUseCase(f.tenants, f.zones, passthroughTx{})
+	f.zoneUC = NewZoneUseCase(f.tenants, f.zones, f.catalog, passthroughTx{}, f.notifier, catalogZone, logger)
 	f.rsUC = NewRecordSetUseCase(f.sets, f.zones, passthroughTx{}, f.notifier, logger)
 	return f
 }
@@ -310,6 +352,39 @@ func TestZoneCreateFailureDoesNotNotify(t *testing.T) {
 	err := f.zoneUC.Create(context.Background(), tenantA, &domain.Zone{Name: "example.org."})
 	if !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("Create() error = %v, want ErrConflict", err)
+	}
+	f.notifier.expectNone(t)
+}
+
+func TestTenantDeleteRejectedWhileZonesRemain(t *testing.T) {
+	f := newFixture()
+	if err := f.tenantUC.Delete(context.Background(), tenantA); !errors.Is(err, domain.ErrTenantHasZones) {
+		t.Fatalf("Delete() error = %v, want ErrTenantHasZones", err)
+	}
+	if len(f.tenants.deleted) != 0 {
+		t.Error("tenant must not be deleted while it has zones")
+	}
+
+	// Deleted zones do not block the deletion
+	if err := f.zoneUC.Delete(context.Background(), tenantA, zoneID); err != nil {
+		t.Fatalf("zone Delete() error = %v", err)
+	}
+	if err := f.tenantUC.Delete(context.Background(), tenantA); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	if err := f.tenantUC.Delete(context.Background(), tenantA); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("second Delete() error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestZoneCreateForDeletedTenantIsForbidden(t *testing.T) {
+	f := newFixture()
+	if err := f.tenantUC.Delete(context.Background(), tenantB); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	err := f.zoneUC.Create(context.Background(), tenantB, &domain.Zone{Name: "example.org."})
+	if !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("Create() error = %v, want ErrForbidden", err)
 	}
 	f.notifier.expectNone(t)
 }
