@@ -102,25 +102,34 @@ func (r *RecordSetRepository) GetByID(ctx context.Context, id domain.RecordSetID
 		return nil, fmt.Errorf("failed to get record set: %w", err)
 	}
 
-	records, err := r.getRecords(ctx, exec, row.ID)
+	records, err := r.getRecords(ctx, exec, []string{row.ID})
 	if err != nil {
 		return nil, err
 	}
-	return row.toDomain(records), nil
+	return row.toDomain(records[row.ID]), nil
 }
 
-func (r *RecordSetRepository) getRecords(ctx context.Context, exec sqlx.ExtContext, rsID string) ([]domain.Record, error) {
-	var values []string
-	if err := sqlx.SelectContext(ctx, exec, &values,
-		`SELECT value FROM records WHERE record_set_id = $1 ORDER BY value`, rsID); err != nil {
+// getRecords loads the records of several record sets in one query, keyed by record set ID.
+func (r *RecordSetRepository) getRecords(ctx context.Context, exec sqlx.ExtContext, rsIDs []string) (map[string][]domain.Record, error) {
+	result := make(map[string][]domain.Record, len(rsIDs))
+	if len(rsIDs) == 0 {
+		return result, nil
+	}
+
+	var rows []struct {
+		RecordSetID string `db:"record_set_id"`
+		Value       string `db:"value"`
+	}
+	if err := sqlx.SelectContext(ctx, exec, &rows,
+		`SELECT record_set_id, value FROM records WHERE record_set_id = ANY($1::uuid[]) ORDER BY value`,
+		rsIDs); err != nil {
 		return nil, fmt.Errorf("failed to get records: %w", err)
 	}
 
-	records := make([]domain.Record, len(values))
-	for i, v := range values {
-		records[i] = domain.Record{Value: v}
+	for _, row := range rows {
+		result[row.RecordSetID] = append(result[row.RecordSetID], domain.Record{Value: row.Value})
 	}
-	return records, nil
+	return result, nil
 }
 
 func (r *RecordSetRepository) ListByZone(ctx context.Context, zoneID domain.ZoneID, offset, limit int) ([]*domain.RecordSet, int64, error) {
@@ -139,13 +148,18 @@ func (r *RecordSetRepository) ListByZone(ctx context.Context, zoneID domain.Zone
 		return nil, 0, fmt.Errorf("failed to list record sets: %w", err)
 	}
 
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	records, err := r.getRecords(ctx, exec, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+
 	result := make([]*domain.RecordSet, len(rows))
 	for i, row := range rows {
-		records, err := r.getRecords(ctx, exec, row.ID)
-		if err != nil {
-			return nil, 0, err
-		}
-		result[i] = row.toDomain(records)
+		result[i] = row.toDomain(records[row.ID])
 	}
 	return result, total, nil
 }

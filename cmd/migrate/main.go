@@ -1,10 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
-	"os"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/golang-migrate/migrate/v4"
@@ -33,7 +33,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to create migrate instance: %v", err)
 	}
-	defer m.Close()
+	defer func() { _, _ = m.Close() }()
 
 	switch *direction {
 	case "up":
@@ -52,9 +52,9 @@ func main() {
 		log.Fatalf("invalid direction: %s (use 'up' or 'down')", *direction)
 	}
 
-	if err != nil && err != migrate.ErrNoChange {
+	if err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		log.Fatalf("migration failed: %v", err)
 	}
 
-	fmt.Fprintf(os.Stdout, "migration %s completed successfully\n", *direction)
+	log.Printf("migration %s completed successfully", *direction)
 }

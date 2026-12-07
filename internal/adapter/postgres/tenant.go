@@ -140,3 +140,17 @@ func (r *TenantRepository) Delete(ctx context.Context, id domain.TenantID) error
 	}
 	return nil
 }
+
+func (r *TenantRepository) EnsureAdmin(ctx context.Context, tenant *domain.Tenant) error {
+	exec := getExecutor(ctx, r.db)
+	_, err := exec.ExecContext(ctx,
+		`INSERT INTO tenants (id, name, description, is_admin, created_at, updated_at)
+		 VALUES ($1, $2, $3, TRUE, NOW(), NOW())
+		 ON CONFLICT (id) DO UPDATE SET
+		   name = EXCLUDED.name, description = EXCLUDED.description, is_admin = TRUE, updated_at = NOW()`,
+		string(tenant.ID), tenant.Name, tenant.Description)
+	if err != nil {
+		return wrapWriteErr("failed to ensure admin tenant", err)
+	}
+	return nil
+}

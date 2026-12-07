@@ -14,8 +14,11 @@ generate:
 test:
 	go test ./... -v
 
+# Pinned with go run so that no global install is needed
+GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+
 lint:
-	golangci-lint run ./...
+	$(GOLANGCI_LINT) run ./...
 
 migrate-up:
 	go run ./cmd/migrate -direction up

@@ -28,7 +28,7 @@ func main() {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	zoneRepo := postgres.NewZoneRepository(db)
 

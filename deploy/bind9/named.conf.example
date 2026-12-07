@@ -1,19 +1,29 @@
-// Example BIND9 slave configuration for DNSaaS
-// Place this in /etc/bind/named.conf.local on the BIND9 VM
+// Example BIND9 secondary configuration for DNSaaS (BIND 9.18+)
+// Place this in /etc/bind/named.conf.local on the BIND9 host.
+//
+// Requirements on the DNSaaS side:
+// - XFRer must be reachable from this host on UDP and TCP. BIND9 checks the
+//   SOA serial over UDP and transfers the zone (AXFR) over TCP.
+// - XFRER_ALLOWED_CLIENTS must include this host's address.
+// - DNS_SECONDARY_SERVERS of the API must include this host's address,
+//   so that the API sends NOTIFY here.
 
-// The XFRer (hidden primary) address
-masters xfrer {
-    10.0.1.100;  // Replace with actual XFRer IP
+// XFRer (hidden primary). Must be an IP address; host names are not accepted.
+primaries xfrer {
+    10.0.1.100 port 53;  // Replace with the actual XFRer address
 };
 
-// Example zone configuration
-// Add a zone block for each zone managed by DNSaaS
+// NOTIFY is sent by the API servers, not by XFRer.
+// BIND9 only accepts NOTIFY from the zone's primaries unless listed here.
+acl dnsaas-api {
+    10.0.1.0/24;  // Replace with the API servers' addresses
+};
+
+// Add a zone block for each zone managed by DNSaaS.
 zone "example.com" {
-    type slave;
-    masters { xfrer; };
+    type secondary;
+    primaries { xfrer; };
     file "/var/cache/bind/db.example.com";
-    allow-notify { xfrer; };
+    allow-notify { dnsaas-api; };
+    allow-transfer { none; };
 };
-
-// For dynamic zone discovery, consider using catalog zones (BIND 9.11+)
-// or automating named.conf generation from the DNSaaS API

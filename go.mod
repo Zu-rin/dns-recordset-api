@@ -12,6 +12,7 @@ require (
 	github.com/labstack/echo/v4 v4.15.4
 	github.com/miekg/dns v1.1.73
 	github.com/oapi-codegen/runtime v1.7.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

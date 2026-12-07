@@ -49,6 +49,9 @@ services:
       DB_NAME: dnsaas
       DB_SSL_MODE: disable
       DNS_SECONDARY_SERVERS: "bind9:53"
+      API_CONFIG_FILE: /etc/dnsaas/api-config.yaml
+    volumes:
+      - ./api-config.yaml:/etc/dnsaas/api-config.yaml:ro
 
   xfrer:
     build:

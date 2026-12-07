@@ -63,7 +63,7 @@ func Build(zoneName string, rs *domain.RecordSet) ([]dns.RR, error) {
 	for _, rec := range rs.Records {
 		rr, err := parseRR(zoneName, owner, rs.TTL, rs.Type, rrtype, rec.Value)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s record %q: %v", domain.ErrInvalidInput, rs.Type, rec.Value, err)
+			return nil, fmt.Errorf("%w: %s record %q: %w", domain.ErrInvalidInput, rs.Type, rec.Value, err)
 		}
 		rrs = append(rrs, rr)
 	}

@@ -25,8 +25,7 @@ COMPOSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker-
 ZONE = "example.com."
 PROPAGATION_TIMEOUT = 10
 
-# Admin routes require an existing admin tenant, so the first one is
-# inserted directly into the DB.
+# Admin tenant registered by the API on startup from playground/api-config.yaml
 ADMIN_TENANT_ID = "00000000-0000-7000-8000-000000000001"
 
 
@@ -51,14 +50,6 @@ def api(method: str, path: str, tenant_id: str, body: dict | None = None, expect
     if not ok:
         raise TestFailure(f"{method} {path}: got {status}, want {expect or '2xx'}: {raw.decode()}")
     return json.loads(raw) if raw else None
-
-
-def psql(sql: str):
-    subprocess.run(
-        ["docker", "compose", "-f", COMPOSE_FILE, "exec", "-T", "postgres",
-         "psql", "-U", "dnsaas", "-d", "dnsaas", "-v", "ON_ERROR_STOP=1", "-c", sql],
-        check=True, capture_output=True,
-    )
 
 
 def dig(name: str, rtype: str) -> list[str]:
@@ -108,12 +99,10 @@ def get_zone(tenant_id: str, zone_id: str) -> dict:
 
 
 def main():
-    section("Bootstrap admin tenant")
-    psql(
-        "INSERT INTO tenants (id, name, description, is_admin) "
-        f"VALUES ('{ADMIN_TENANT_ID}', 'admin', 'Super Admin', TRUE) "
-        "ON CONFLICT (name) DO NOTHING"
-    )
+    section("Admin tenant from config file")
+    admin = api("GET", f"/admin/tenants/{ADMIN_TENANT_ID}", ADMIN_TENANT_ID)
+    if not admin["is_admin"]:
+        raise TestFailure(f"admin tenant is not admin: {admin}")
 
     section("Create tenant and zone")
     tenant_id = api("POST", "/admin/tenants", ADMIN_TENANT_ID, {
@@ -142,6 +131,14 @@ def main():
         })
         record_sets[(name, rtype)] = rs
         print(f"  {name:10s} {rtype:5s} -> {[r['value'] for r in rs['records']]}")
+
+    section("List record sets")
+    listed = api("GET", f"/zones/{zone_id}/recordsets", tenant_id)
+    got = {(rs["name"], rs["type"]): rs["records"] for rs in listed["record_sets"]}
+    want = {key: rs["records"] for key, rs in record_sets.items()}
+    if got != want or listed["total_count"] != len(want):
+        raise TestFailure(f"listed record sets differ: got {got}, want {want}")
+    print(f"  OK  {len(got)} record sets with their records")
 
     section("Resolve through BIND9")
     wait_for_serial(get_zone(tenant_id, zone_id)["soa_serial"])

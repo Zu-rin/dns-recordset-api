@@ -76,6 +76,7 @@ migrations/postgres/                  # SQL migrations
 playground/                           # Docker Compose E2E environment
   docker-compose.yaml
   bind9/named.conf
+  api-config.yaml                     # API config file (admin tenants)
   e2e_test.py
 deploy/bind9/                         # BIND9 config example
 ```
@@ -158,7 +159,16 @@ A mismatch returns 409. Record set changes do not change the zone version.
 
 Shared DB + row-level filtering via `tenant_id`. Auth placeholder: `X-Tenant-ID` header, replaceable with JWT middleware.
 
-Admin routes require an existing admin tenant, so the first one must be inserted into the DB directly.
+Admin routes require an existing admin tenant. On startup the API reads `admin_tenants` from the YAML file at `API_CONFIG_FILE` (default `/etc/dnsaas/api-config.yaml`) and creates them, or overwrites name, description and `is_admin` of the tenant with the same ID. Admin tenants not in the file are left unchanged.
+
+If the file does not exist, the API logs a warning and starts without registering admins when the default path is used, and fails to start when `API_CONFIG_FILE` is set.
+
+```yaml
+admin_tenants:
+  - id: 00000000-0000-7000-8000-000000000001
+    name: admin
+    description: Super Admin
+```
 
 ## XFRer
 
@@ -179,6 +189,7 @@ Library: **miekg/dns**
 - Post-commit async goroutine in usecase layer, 5s timeout
 - UDP NOTIFY with SOA serial to all servers in `DNS_SECONDARY_SERVERS` (disabled when empty)
 - Failure (including non-NOERROR rcode) logged, BIND9 SOA refresh as fallback
+- NOTIFY comes from the API, not from the zone's primary (XFRer), so BIND9 needs `allow-notify` for the API addresses (see `deploy/bind9/named.conf.example`)
 
 ## Tech Stack
 
@@ -189,7 +200,7 @@ Library: **miekg/dns**
 | DB | jmoiron/sqlx + jackc/pgx v5 |
 | DNS | miekg/dns |
 | Migration | golang-migrate/migrate v4 |
-| Config | caarlos0/env v11 |
+| Config | caarlos0/env v11 (env), gopkg.in/yaml.v3 (API config file) |
 | Logging | log/slog (stdlib) |
 | UUID | google/uuid (v7) |
 
@@ -201,6 +212,9 @@ make playground-up
 
 # Run unit tests
 make test
+
+# Run golangci-lint (version pinned in Makefile, no install needed)
+make lint
 
 # Run E2E test (create/update/delete via API, verify each change with dig)
 make playground-test

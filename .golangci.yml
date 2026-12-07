@@ -1,0 +1,24 @@
+version: "2"
+
+linters:
+  # standard: errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  enable:
+    - errorlint   # error comparison must use errors.Is / errors.As because errors are wrapped
+    - misspell
+    - nolintlint  # every //nolint needs a specific linter and a reason
+  settings:
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+  exclusions:
+    generated: lax
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Zu-rin/dns-recordset-api

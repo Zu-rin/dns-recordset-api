@@ -74,6 +74,10 @@ Key design decisions and their rationale. See `architecture.md` for the overall 
 - **Decision**: The tenant is identified by the `X-Tenant-ID` header. Admin routes additionally require `is_admin` through operation-level middleware.
 - **Why**: It keeps authentication out of the core design for now. The header can later be replaced with JWT or similar without changing the use cases.
 
+### Admin tenants from a config file
+- **Decision**: The API registers the admin tenants listed in its YAML config file on every startup. Unknown keys in the file are rejected.
+- **Why**: Admin routes need an admin tenant, so the first one cannot be created through the API. Keeping admins in the deployment config makes them reproducible without manual DB access, and rejecting unknown keys keeps a misspelled key from silently leaving no admin.
+
 ## Delivery
 
 ### Container images only

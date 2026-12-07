@@ -12,4 +12,6 @@ type TenantRepository interface {
 	List(ctx context.Context, offset, limit int) ([]*domain.Tenant, int64, error)
 	Update(ctx context.Context, tenant *domain.Tenant) error
 	Delete(ctx context.Context, id domain.TenantID) error
+	// EnsureAdmin creates the tenant as admin, or overwrites name, description and is_admin of the tenant with the same ID.
+	EnsureAdmin(ctx context.Context, tenant *domain.Tenant) error
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"github.com/Zu-rin/dns-recordset-api/internal/adapter/postgres"
 	"github.com/Zu-rin/dns-recordset-api/internal/api"
 	"github.com/Zu-rin/dns-recordset-api/internal/config"
+	"github.com/Zu-rin/dns-recordset-api/internal/domain"
 	"github.com/Zu-rin/dns-recordset-api/internal/handler"
 	"github.com/Zu-rin/dns-recordset-api/internal/handler/middleware"
 	"github.com/Zu-rin/dns-recordset-api/internal/port/notifier"
@@ -39,7 +42,7 @@ func main() {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// Repositories
 	tenantRepo := postgres.NewTenantRepository(db)
@@ -60,6 +63,27 @@ func main() {
 	zoneUC := usecase.NewZoneUseCase(zoneRepo, zoneNotifier, logger)
 	recordSetUC := usecase.NewRecordSetUseCase(recordSetRepo, zoneRepo, txManager, zoneNotifier, logger)
 
+	// Admin tenants from the config file.
+	// A missing file is an error only when API_CONFIG_FILE is set explicitly.
+	configFile := cfg.ConfigFile
+	if configFile == "" {
+		configFile = config.DefaultAPIConfigFile
+	}
+	fileCfg, err := config.LoadAPIFile(configFile)
+	switch {
+	case err == nil:
+		if err := tenantUC.EnsureAdmins(context.Background(), adminTenants(fileCfg)); err != nil {
+			slog.Error("failed to register admin tenants", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("admin tenants registered", "path", configFile, "count", len(fileCfg.AdminTenants))
+	case cfg.ConfigFile == "" && errors.Is(err, fs.ErrNotExist):
+		slog.Warn("config file not found, no admin tenant is registered", "path", configFile)
+	default:
+		slog.Error("failed to load config file", "path", configFile, "error", err)
+		os.Exit(1)
+	}
+
 	// Handler
 	server := handler.NewServer(tenantUC, zoneUC, recordSetUC)
 
@@ -68,14 +92,14 @@ func main() {
 	e.HideBanner = true
 	e.Use(echoMiddleware.RequestID())
 	e.Use(echoMiddleware.Recover())
-	e.Use(echoMiddleware.Logger())
+	e.Use(echoMiddleware.RequestLogger())
 
 	// Health checks
 	e.GET("/healthz", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
 	})
 	e.GET("/readyz", func(c echo.Context) error {
-		if err := db.DB.PingContext(c.Request().Context()); err != nil {
+		if err := db.PingContext(c.Request().Context()); err != nil {
 			return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "not ready"})
 		}
 		return c.JSON(http.StatusOK, map[string]string{"status": "ready"})
@@ -99,7 +123,7 @@ func main() {
 
 	// Graceful shutdown
 	go func() {
-		if err := e.Start(cfg.HTTPAddr); err != nil && err != http.ErrServerClosed {
+		if err := e.Start(cfg.HTTPAddr); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server error", "error", err)
 			os.Exit(1)
 		}
@@ -116,6 +140,14 @@ func main() {
 		slog.Error("server forced shutdown", "error", err)
 	}
 	slog.Info("server stopped")
+}
+
+func adminTenants(cfg *config.APIFileConfig) []*domain.Tenant {
+	tenants := make([]*domain.Tenant, len(cfg.AdminTenants))
+	for i, t := range cfg.AdminTenants {
+		tenants[i] = &domain.Tenant{ID: domain.TenantID(t.ID), Name: t.Name, Description: t.Description, IsAdmin: true}
+	}
+	return tenants
 }
 
 func nonEmpty(values []string) []string {
