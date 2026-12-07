@@ -66,9 +66,14 @@ services:
       DB_NAME: dnsaas
       DB_SSL_MODE: disable
       XFRER_ALLOWED_CLIENTS: ""
+    networks:
+      default:
+        # BIND9 requires an IP address for primaries
+        ipv4_address: 172.30.53.10
 
   bind9:
-    image: internetsystemsconsortium/bind9:9.20
+    # The ISC image is amd64 only and crashes under emulation on arm64 hosts
+    image: ubuntu/bind9:9.20-25.04_edge
     depends_on:
       - xfrer
     ports:
@@ -77,6 +82,12 @@ services:
     volumes:
       - ./bind9/named.conf:/etc/bind/named.conf:ro
       - bind9-cache:/var/cache/bind
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.53.0/24
 
 volumes:
   pgdata:

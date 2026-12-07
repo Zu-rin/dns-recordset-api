@@ -179,8 +179,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RecordSetResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
     delete:
       operationId: deleteRecordSet
       summary: Delete record set
@@ -388,9 +392,14 @@ components:
 
     UpdateZoneRequest:
       type: object
+      required: [version]
       properties:
         soa:
           $ref: "#/components/schemas/SOAParams"
+        version:
+          type: integer
+          format: int64
+          description: "Current zone version. The update is rejected with 409 if it has changed."
 
     ZoneResponse:
       type: object
@@ -445,10 +454,11 @@ components:
       properties:
         value:
           type: string
-        priority:
-          type: integer
-          format: int32
-          description: "MX/SRV priority"
+          description: |
+            RDATA in zone file presentation format. Relative names are resolved
+            against the zone. Examples: A "192.0.2.1", MX "10 mail.example.com.",
+            SRV "10 60 5060 sip.example.com.", TXT "\"v=spf1 -all\"",
+            CAA "0 issue \"letsencrypt.org\"".
 
     # ── RecordSet ──
     CreateRecordSetRequest:
@@ -463,6 +473,7 @@ components:
         ttl:
           type: integer
           format: int32
+          minimum: 0
           default: 300
         records:
           type: array
@@ -472,20 +483,26 @@ components:
 
     UpdateRecordSetRequest:
       type: object
-      required: [records]
+      required: [records, version]
       properties:
         ttl:
           type: integer
           format: int32
+          minimum: 0
+          description: "Kept unchanged when omitted."
         records:
           type: array
           items:
             $ref: "#/components/schemas/Record"
           minItems: 1
+        version:
+          type: integer
+          format: int64
+          description: "Current record set version. The update is rejected with 409 if it has changed."
 
     RecordSetResponse:
       type: object
-      required: [id, zone_id, name, type, ttl, records, created_at, updated_at]
+      required: [id, zone_id, name, type, ttl, records, version, created_at, updated_at]
       properties:
         id:
           type: string
@@ -504,6 +521,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Record"
+        version:
+          type: integer
+          format: int64
         created_at:
           type: string
           format: date-time

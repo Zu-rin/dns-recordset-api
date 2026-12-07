@@ -7,6 +7,7 @@ import (
 
 	"github.com/Zu-rin/dns-recordset-api/internal/api"
 	"github.com/Zu-rin/dns-recordset-api/internal/domain"
+	"github.com/Zu-rin/dns-recordset-api/internal/port/service"
 )
 
 func (s *Server) ListRecordSets(ctx echo.Context, zoneID api.ZoneID, params api.ListRecordSetsParams) error {
@@ -38,17 +39,11 @@ func (s *Server) CreateRecordSet(ctx echo.Context, zoneID api.ZoneID, params api
 		return ctx.JSON(http.StatusBadRequest, api.ErrorResponse{Error: "invalid request body"})
 	}
 
-	records := make([]domain.Record, len(req.Records))
-	for i, r := range req.Records {
-		records[i] = domain.Record{Value: r.Value}
-		if r.Priority != nil {
-			p := uint16(*r.Priority)
-			records[i].Priority = &p
-		}
-	}
-
 	ttl := uint32(300)
 	if req.Ttl != nil {
+		if *req.Ttl < 0 {
+			return ctx.JSON(http.StatusBadRequest, api.ErrorResponse{Error: "ttl must not be negative"})
+		}
 		ttl = uint32(*req.Ttl)
 	}
 
@@ -56,7 +51,7 @@ func (s *Server) CreateRecordSet(ctx echo.Context, zoneID api.ZoneID, params api
 		Name:    req.Name,
 		Type:    domain.RRType(req.Type),
 		TTL:     ttl,
-		Records: records,
+		Records: toDomainRecords(req.Records),
 	}
 
 	if err := s.recordSetSvc.Create(ctx.Request().Context(), tenantID, domain.ZoneID(zoneID.String()), rs); err != nil {
@@ -83,24 +78,21 @@ func (s *Server) UpdateRecordSet(ctx echo.Context, zoneID api.ZoneID, recordSetI
 		return ctx.JSON(http.StatusBadRequest, api.ErrorResponse{Error: "invalid request body"})
 	}
 
-	records := make([]domain.Record, len(req.Records))
-	for i, r := range req.Records {
-		records[i] = domain.Record{Value: r.Value}
-		if r.Priority != nil {
-			p := uint16(*r.Priority)
-			records[i].Priority = &p
-		}
-	}
-
-	rs := &domain.RecordSet{
+	in := service.UpdateRecordSetInput{
 		ID:      domain.RecordSetID(recordSetID.String()),
-		Records: records,
+		Records: toDomainRecords(req.Records),
+		Version: req.Version,
 	}
 	if req.Ttl != nil {
-		rs.TTL = uint32(*req.Ttl)
+		if *req.Ttl < 0 {
+			return ctx.JSON(http.StatusBadRequest, api.ErrorResponse{Error: "ttl must not be negative"})
+		}
+		ttl := uint32(*req.Ttl)
+		in.TTL = &ttl
 	}
 
-	if err := s.recordSetSvc.Update(ctx.Request().Context(), tenantID, domain.ZoneID(zoneID.String()), rs); err != nil {
+	rs, err := s.recordSetSvc.Update(ctx.Request().Context(), tenantID, domain.ZoneID(zoneID.String()), in)
+	if err != nil {
 		return writeErr(ctx, err)
 	}
 	return ctx.JSON(http.StatusOK, recordSetToResponse(rs))
@@ -115,14 +107,18 @@ func (s *Server) DeleteRecordSet(ctx echo.Context, zoneID api.ZoneID, recordSetI
 	return ctx.NoContent(http.StatusNoContent)
 }
 
+func toDomainRecords(in []api.Record) []domain.Record {
+	records := make([]domain.Record, len(in))
+	for i, r := range in {
+		records[i] = domain.Record{Value: r.Value}
+	}
+	return records
+}
+
 func recordSetToResponse(rs *domain.RecordSet) api.RecordSetResponse {
 	records := make([]api.Record, len(rs.Records))
 	for i, r := range rs.Records {
 		records[i] = api.Record{Value: r.Value}
-		if r.Priority != nil {
-			p := int32(*r.Priority)
-			records[i].Priority = &p
-		}
 	}
 	return api.RecordSetResponse{
 		Id:        parseUUID(string(rs.ID)),
@@ -131,6 +127,7 @@ func recordSetToResponse(rs *domain.RecordSet) api.RecordSetResponse {
 		Type:      string(rs.Type),
 		Ttl:       int32(rs.TTL),
 		Records:   records,
+		Version:   rs.Version,
 		CreatedAt: rs.CreatedAt,
 		UpdatedAt: rs.UpdatedAt,
 	}

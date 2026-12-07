@@ -1,172 +1,208 @@
 #!/usr/bin/env python3
 """DNSaaS E2E test.
 
-Creates a tenant, zone, and various record sets via the API,
-then verifies DNS resolution through BIND9.
+Drives the API and checks every change through BIND9 with dig:
+record set create/update/delete, optimistic locking, input validation,
+and zone delete/re-create. Each change must reach BIND9 within a few
+seconds, which only happens via DNS NOTIFY (SOA refresh is much longer).
 
 Usage:
     python3 e2e_test.py
 """
 
+from __future__ import annotations
+
 import json
+import os
 import subprocess
 import sys
 import time
-
-import urllib.request
 import urllib.error
+import urllib.request
 
 API = "http://localhost:8080/v1"
+COMPOSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker-compose.yaml")
+ZONE = "example.com."
+PROPAGATION_TIMEOUT = 10
 
-# Bootstrap: the first admin tenant needs a dummy X-Tenant-ID because
-# no tenants exist yet.  After creating the admin we use its real ID.
-BOOTSTRAP_TENANT_ID = "00000000-0000-0000-0000-000000000000"
+# Admin routes require an existing admin tenant, so the first one is
+# inserted directly into the DB.
+ADMIN_TENANT_ID = "00000000-0000-7000-8000-000000000001"
 
 
-def api(method: str, path: str, tenant_id: str, body: dict | None = None) -> dict | None:
-    url = f"{API}{path}"
-    data = json.dumps(body).encode() if body else None
+class TestFailure(Exception):
+    pass
+
+
+def api(method: str, path: str, tenant_id: str, body: dict | None = None, expect: int | None = None) -> dict | None:
     req = urllib.request.Request(
-        url,
-        data=data,
+        f"{API}{path}",
+        data=json.dumps(body).encode() if body is not None else None,
         method=method,
-        headers={
-            "Content-Type": "application/json",
-            "X-Tenant-ID": tenant_id,
-        },
+        headers={"Content-Type": "application/json", "X-Tenant-ID": tenant_id},
     )
     try:
         with urllib.request.urlopen(req) as resp:
-            if resp.status == 204:
-                return None
-            return json.loads(resp.read())
+            status, raw = resp.status, resp.read()
     except urllib.error.HTTPError as e:
-        print(f"  ERROR {e.code}: {e.read().decode()}", file=sys.stderr)
-        sys.exit(1)
+        status, raw = e.code, e.read()
+
+    ok = status == expect if expect is not None else 200 <= status < 300
+    if not ok:
+        raise TestFailure(f"{method} {path}: got {status}, want {expect or '2xx'}: {raw.decode()}")
+    return json.loads(raw) if raw else None
 
 
-def dig(name: str, rtype: str = "A", port: int = 1053) -> str:
+def psql(sql: str):
+    subprocess.run(
+        ["docker", "compose", "-f", COMPOSE_FILE, "exec", "-T", "postgres",
+         "psql", "-U", "dnsaas", "-d", "dnsaas", "-v", "ON_ERROR_STOP=1", "-c", sql],
+        check=True, capture_output=True,
+    )
+
+
+def dig(name: str, rtype: str) -> list[str]:
+    # TCP, because Docker Desktop may not forward UDP to the published port.
     result = subprocess.run(
-        ["dig", f"@localhost", "-p", str(port), name, rtype, "+short"],
+        ["dig", "@127.0.0.1", "-p", "1053", "+tcp", "+short", "+time=2", "+tries=1", name, rtype],
         capture_output=True, text=True,
     )
-    return result.stdout.strip()
+    lines = [l for l in result.stdout.splitlines() if l]
+    if result.returncode != 0 or any(l.startswith(";") for l in lines):
+        raise TestFailure(f"dig {name} {rtype} failed: {result.stdout.strip()}")
+    return sorted(lines)
+
+
+def wait_for(name: str, rtype: str, want: list[str]):
+    want = sorted(want)
+    deadline = time.time() + PROPAGATION_TIMEOUT
+    while True:
+        got = dig(name, rtype)
+        if got == want:
+            print(f"  OK  {name:28s} {rtype:5s} -> {', '.join(got) or '(none)'}")
+            return
+        if time.time() > deadline:
+            raise TestFailure(f"{name} {rtype}: got {got}, want {want}")
+        time.sleep(0.5)
+
+
+def wait_for_serial(serial: int):
+    deadline = time.time() + PROPAGATION_TIMEOUT
+    while True:
+        soa = dig(ZONE, "SOA")
+        current = int(soa[0].split()[2]) if soa else 0
+        if current >= serial:
+            print(f"  OK  BIND9 serial {current} (>= {serial})")
+            return
+        if time.time() > deadline:
+            raise TestFailure(f"BIND9 serial is {current}, want >= {serial}")
+        time.sleep(0.5)
 
 
 def section(title: str):
-    print(f"\n{'='*60}")
-    print(f"  {title}")
-    print(f"{'='*60}")
+    print(f"\n== {title}")
+
+
+def get_zone(tenant_id: str, zone_id: str) -> dict:
+    return api("GET", f"/zones/{zone_id}", tenant_id)
 
 
 def main():
-    # ── 1. Admin tenant ──
-    section("1. Create admin tenant")
-    admin = api("POST", "/admin/tenants", BOOTSTRAP_TENANT_ID, {
-        "name": "admin",
-        "description": "Super Admin",
-        "is_admin": True,
-    })
-    admin_id = admin["id"]
-    print(f"  Admin tenant: {admin_id}")
+    section("Bootstrap admin tenant")
+    psql(
+        "INSERT INTO tenants (id, name, description, is_admin) "
+        f"VALUES ('{ADMIN_TENANT_ID}', 'admin', 'Super Admin', TRUE) "
+        "ON CONFLICT (name) DO NOTHING"
+    )
 
-    # ── 2. User tenant ──
-    section("2. Create user tenant")
-    tenant = api("POST", "/admin/tenants", admin_id, {
-        "name": "demo-user",
-        "description": "Demo tenant",
-    })
-    tenant_id = tenant["id"]
-    print(f"  User tenant:  {tenant_id}")
-
-    # ── 3. Zone ──
-    section("3. Create zone: example.com.")
+    section("Create tenant and zone")
+    tenant_id = api("POST", "/admin/tenants", ADMIN_TENANT_ID, {
+        "name": f"demo-{time.time_ns()}", "description": "E2E tenant",
+    })["id"]
     zone = api("POST", "/zones", tenant_id, {
-        "name": "example.com.",
-        "soa": {
-            "primary_ns": "ns1.example.com.",
-            "admin_email": "admin.example.com.",
-            "refresh": 3600,
-            "retry": 900,
-            "expire": 604800,
-            "minimum_ttl": 300,
-        },
+        "name": ZONE,
+        "soa": {"primary_ns": "ns1.example.com.", "admin_email": "admin.example.com."},
     })
     zone_id = zone["id"]
-    print(f"  Zone ID:  {zone_id}")
-    print(f"  Serial:   {zone['soa_serial']}")
+    print(f"  zone {zone_id} serial {zone['soa_serial']}")
 
-    # ── 4. Records ──
-    records = [
-        ("NS records",   "@",   "NS",  3600, [
-            {"value": "ns1.example.com."},
-            {"value": "ns2.example.com."},
-        ]),
-        ("A record (www)", "www", "A", 300, [
-            {"value": "192.0.2.1"},
-        ]),
-        ("A record (app)", "app", "A", 300, [
-            {"value": "192.0.2.10"},
-            {"value": "192.0.2.11"},
-        ]),
-        ("MX records",   "@",   "MX", 3600, [
-            {"value": "mail1.example.com.", "priority": 10},
-            {"value": "mail2.example.com.", "priority": 20},
-        ]),
-        ("TXT record",   "@",   "TXT", 300, [
-            {"value": "v=spf1 include:example.com ~all"},
-        ]),
-    ]
-
-    for label, name, rtype, ttl, recs in records:
-        section(f"4. Create {label}")
+    section("Create record sets")
+    record_sets = {}
+    for name, rtype, values in [
+        ("@", "NS", ["ns1.example.com.", "ns2"]),
+        ("www", "A", ["192.0.2.1"]),
+        ("app", "CNAME", ["www"]),
+        ("@", "MX", ["10 mail1", "20 mail2.example.com."]),
+        ("@", "TXT", ['"v=spf1 include:example.com ~all"']),
+        ("_sip._tcp", "SRV", ["10 60 5060 sip.example.com."]),
+        ("@", "CAA", ['0 issue "letsencrypt.org"']),
+    ]:
         rs = api("POST", f"/zones/{zone_id}/recordsets", tenant_id, {
-            "name": name,
-            "type": rtype,
-            "ttl": ttl,
-            "records": recs,
+            "name": name, "type": rtype, "ttl": 300, "records": [{"value": v} for v in values],
         })
-        print(f"  RecordSet ID: {rs['id']}  ({name} {rtype})")
+        record_sets[(name, rtype)] = rs
+        print(f"  {name:10s} {rtype:5s} -> {[r['value'] for r in rs['records']]}")
 
-    # ── 5. Wait for zone transfer ──
-    section("5. Waiting for zone transfer to BIND9")
-    for i in range(10):
-        result = dig("www.example.com", "A")
-        if result:
-            print(f"  Zone transfer confirmed after {i + 1}s")
-            break
-        print(f"  Waiting... ({i + 1}s)")
-        time.sleep(1)
-    else:
-        print("  WARNING: Zone transfer may not have completed yet.")
-        print("  BIND9 might need manual rndc reload or AXFR retry.")
+    section("Resolve through BIND9")
+    wait_for_serial(get_zone(tenant_id, zone_id)["soa_serial"])
+    wait_for("www.example.com", "A", ["192.0.2.1"])
+    wait_for("app.example.com", "CNAME", ["www.example.com."])
+    wait_for("example.com", "NS", ["ns1.example.com.", "ns2.example.com."])
+    wait_for("example.com", "MX", ["10 mail1.example.com.", "20 mail2.example.com."])
+    wait_for("example.com", "TXT", ['"v=spf1 include:example.com ~all"'])
+    wait_for("_sip._tcp.example.com", "SRV", ["10 60 5060 sip.example.com."])
+    wait_for("example.com", "CAA", ['0 issue "letsencrypt.org"'])
 
-    # ── 6. Verify DNS resolution ──
-    section("6. DNS resolution test (dig @localhost -p 1053)")
+    section("Update record set")
+    www = record_sets[("www", "A")]
+    path = f"/zones/{zone_id}/recordsets/{www['id']}"
+    updated = api("PUT", path, tenant_id, {
+        "records": [{"value": "192.0.2.2"}, {"value": "192.0.2.3"}], "version": www["version"],
+    })
+    if (updated["name"], updated["type"], updated["ttl"]) != ("www", "A", 300):
+        raise TestFailure(f"update changed name/type/ttl: {updated}")
+    wait_for("www.example.com", "A", ["192.0.2.2", "192.0.2.3"])
 
-    tests = [
-        ("www.example.com", "A"),
-        ("app.example.com", "A"),
-        ("example.com",     "MX"),
-        ("example.com",     "TXT"),
-        ("example.com",     "SOA"),
-    ]
+    section("Reject stale version and invalid input")
+    api("PUT", path, tenant_id, {"records": [{"value": "192.0.2.9"}], "version": www["version"]}, expect=409)
+    api("POST", f"/zones/{zone_id}/recordsets", tenant_id, {
+        "name": "bad", "type": "A", "records": [{"value": "not-an-ip"}],
+    }, expect=400)
+    api("POST", f"/zones/{zone_id}/recordsets", tenant_id, {
+        "name": "www", "type": "A", "records": [{"value": "192.0.2.4"}],
+    }, expect=409)
+    zone = get_zone(tenant_id, zone_id)
+    api("PUT", f"/zones/{zone_id}", tenant_id, {"soa": {"refresh": 7200}, "version": zone["version"] - 1}, expect=409)
+    print("  OK  409 / 400 returned")
 
-    all_ok = True
-    for name, rtype in tests:
-        result = dig(name, rtype)
-        status = "OK" if result else "EMPTY"
-        if not result:
-            all_ok = False
-        print(f"  {name:30s} {rtype:5s} -> {result or '(no response)'}")
+    section("Update zone SOA")
+    zone = api("PUT", f"/zones/{zone_id}", tenant_id, {"soa": {"refresh": 7200}, "version": zone["version"]})
+    wait_for_serial(zone["soa_serial"])
+    refresh = dig(ZONE, "SOA")[0].split()[3]
+    if refresh != "7200":
+        raise TestFailure(f"SOA refresh is {refresh}, want 7200")
+    print("  OK  SOA refresh 7200")
 
-    print()
-    if all_ok:
-        print("  All DNS queries returned results!")
-    else:
-        print("  Some queries returned empty. Zone transfer may still be in progress.")
-        print("  Try again: dig @localhost -p 1053 www.example.com A")
+    section("Delete record set")
+    api("DELETE", f"/zones/{zone_id}/recordsets/{record_sets[('app', 'CNAME')]['id']}", tenant_id, expect=204)
+    wait_for("app.example.com", "CNAME", [])
+
+    section("Delete zone")
+    api("DELETE", f"/zones/{zone_id}", tenant_id, expect=204)
+    api("GET", f"/zones/{zone_id}", tenant_id, expect=404)
+    wait_for("www.example.com", "A", [])
+
+    section("Re-create zone with the same name")
+    zone_id = api("POST", "/zones", tenant_id, {"name": ZONE})["id"]
+    api("DELETE", f"/zones/{zone_id}", tenant_id, expect=204)
+    print("  OK  re-created and deleted")
+
+    print("\nAll checks passed.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except TestFailure as e:
+        print(f"\nFAILED: {e}", file=sys.stderr)
+        sys.exit(1)

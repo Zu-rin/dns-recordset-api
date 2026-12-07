@@ -25,8 +25,12 @@ func (n *DNSNotifier) NotifyZoneChanged(ctx context.Context, zoneName string, ne
 	m := new(dns.Msg)
 	m.SetNotify(zoneName)
 
+	// Only the serial matters to the secondary, but the names must still be
+	// valid or the message is rejected with FORMERR.
 	soa := &dns.SOA{
 		Hdr:    dns.RR_Header{Name: zoneName, Rrtype: dns.TypeSOA, Class: dns.ClassINET},
+		Ns:     ".",
+		Mbox:   ".",
 		Serial: newSerial,
 	}
 	m.Answer = append(m.Answer, soa)
@@ -37,7 +41,10 @@ func (n *DNSNotifier) NotifyZoneChanged(ctx context.Context, zoneName string, ne
 	var lastErr error
 	for _, server := range n.secondaryServers {
 		n.logger.Info("sending DNS NOTIFY", "zone", zoneName, "server", server, "serial", newSerial)
-		_, _, err := c.ExchangeContext(ctx, m, server)
+		resp, _, err := c.ExchangeContext(ctx, m, server)
+		if err == nil && resp.Rcode != dns.RcodeSuccess {
+			err = fmt.Errorf("rcode %s", dns.RcodeToString[resp.Rcode])
+		}
 		if err != nil {
 			lastErr = fmt.Errorf("NOTIFY to %s failed: %w", server, err)
 			n.logger.Error("NOTIFY failed", "server", server, "error", err)

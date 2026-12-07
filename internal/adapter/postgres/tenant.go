@@ -62,7 +62,7 @@ func (r *TenantRepository) Create(ctx context.Context, tenant *domain.Tenant) er
 			UpdatedAt:   tenant.UpdatedAt,
 		})
 	if err != nil {
-		return fmt.Errorf("failed to create tenant: %w", err)
+		return wrapWriteErr("failed to create tenant", err)
 	}
 	return nil
 }
@@ -117,7 +117,7 @@ func (r *TenantRepository) Update(ctx context.Context, tenant *domain.Tenant) er
 			UpdatedAt:   tenant.UpdatedAt,
 		})
 	if err != nil {
-		return fmt.Errorf("failed to update tenant: %w", err)
+		return wrapWriteErr("failed to update tenant", err)
 	}
 	rows, _ := result.RowsAffected()
 	if rows == 0 {

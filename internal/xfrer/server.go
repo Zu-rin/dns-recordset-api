@@ -1,17 +1,23 @@
 package xfrer
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net"
+	"strings"
 
 	"github.com/miekg/dns"
 
+	"github.com/Zu-rin/dns-recordset-api/internal/domain"
 	"github.com/Zu-rin/dns-recordset-api/internal/port/repository"
 )
 
+// XFRServer is the hidden primary. It answers only what secondaries need:
+// SOA queries (UDP/TCP) to check the serial, and AXFR (TCP) to transfer the zone.
 type XFRServer struct {
 	zoneRepo       repository.ZoneRepository
-	server         *dns.Server
+	servers        []*dns.Server
 	allowedClients map[string]bool
 	logger         *slog.Logger
 }
@@ -29,76 +35,141 @@ func NewXFRServer(zoneRepo repository.ZoneRepository, cfg *Config, logger *slog.
 	}
 
 	for _, c := range cfg.AllowedClients {
-		s.allowedClients[c] = true
+		if c != "" {
+			s.allowedClients[c] = true
+		}
 	}
 
 	mux := dns.NewServeMux()
 	mux.HandleFunc(".", s.handleDNS)
 
-	s.server = &dns.Server{
-		Addr:    cfg.ListenAddr,
-		Net:     "tcp",
-		Handler: mux,
+	for _, network := range []string{"udp", "tcp"} {
+		s.servers = append(s.servers, &dns.Server{Addr: cfg.ListenAddr, Net: network, Handler: mux})
 	}
-
 	return s
 }
 
+// ListenAndServe serves UDP and TCP, and returns when either listener stops.
 func (s *XFRServer) ListenAndServe() error {
-	s.logger.Info("XFRer starting", "addr", s.server.Addr)
-	return s.server.ListenAndServe()
+	s.logger.Info("XFRer starting", "addr", s.servers[0].Addr)
+	errCh := make(chan error, len(s.servers))
+	for _, srv := range s.servers {
+		go func() { errCh <- srv.ListenAndServe() }()
+	}
+	return <-errCh
 }
 
 func (s *XFRServer) Shutdown() error {
-	return s.server.Shutdown()
+	var errs []error
+	for _, srv := range s.servers {
+		errs = append(errs, srv.Shutdown())
+	}
+	return errors.Join(errs...)
 }
 
 func (s *XFRServer) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
-	if len(r.Question) == 0 {
-		dns.HandleFailed(w, r)
+	if r.Opcode != dns.OpcodeQuery {
+		reply(w, r, dns.RcodeNotImplemented)
+		return
+	}
+	if len(r.Question) != 1 {
+		reply(w, r, dns.RcodeFormatError)
+		return
+	}
+
+	remoteIP, _, _ := net.SplitHostPort(w.RemoteAddr().String())
+	if len(s.allowedClients) > 0 && !s.allowedClients[remoteIP] {
+		s.logger.Warn("query denied", "client", remoteIP, "name", r.Question[0].Name)
+		reply(w, r, dns.RcodeRefused)
 		return
 	}
 
 	q := r.Question[0]
-
-	if q.Qtype != dns.TypeAXFR {
-		m := new(dns.Msg)
-		m.SetRcode(r, dns.RcodeRefused)
-		w.WriteMsg(m)
-		return
-	}
-
-	// ACL check
-	if len(s.allowedClients) > 0 {
-		remoteIP, _, _ := net.SplitHostPort(w.RemoteAddr().String())
-		if !s.allowedClients[remoteIP] {
-			s.logger.Warn("AXFR denied", "client", remoteIP, "zone", q.Name)
-			m := new(dns.Msg)
-			m.SetRcode(r, dns.RcodeRefused)
-			w.WriteMsg(m)
+	zoneName := strings.ToLower(q.Name)
+	switch q.Qtype {
+	case dns.TypeSOA:
+		s.serveSOA(w, r, zoneName)
+	case dns.TypeAXFR:
+		if _, isTCP := w.RemoteAddr().(*net.TCPAddr); !isTCP {
+			reply(w, r, dns.RcodeRefused)
 			return
 		}
+		s.serveAXFR(w, r, zoneName, remoteIP)
+	default:
+		reply(w, r, dns.RcodeRefused)
 	}
+}
 
-	zoneName := q.Name
-	s.logger.Info("AXFR request", "zone", zoneName, "client", w.RemoteAddr().String())
-
-	rrs, err := s.buildZoneRRs(zoneName)
+func (s *XFRServer) serveSOA(w dns.ResponseWriter, r *dns.Msg, zoneName string) {
+	ctx := context.Background()
+	zone, _, err := s.zoneRepo.GetForTransfer(ctx, zoneName)
 	if err != nil {
-		s.logger.Error("failed to build zone", "zone", zoneName, "error", err)
-		dns.HandleFailed(w, r)
+		s.replyLookupError(w, r, zoneName, err)
 		return
 	}
 
-	ch := make(chan *dns.Envelope, 2)
-	tr := new(dns.Transfer)
+	m := new(dns.Msg)
+	m.SetReply(r)
+	m.Authoritative = true
+	m.Answer = []dns.RR{soaRR(zone)}
+	_ = w.WriteMsg(m)
+}
 
-	go func() {
+func (s *XFRServer) serveAXFR(w dns.ResponseWriter, r *dns.Msg, zoneName, client string) {
+	ctx := context.Background()
+	zone, recordSets, err := s.zoneRepo.GetForTransfer(ctx, zoneName)
+	if err != nil {
+		s.replyLookupError(w, r, zoneName, err)
+		return
+	}
+	s.logger.Info("AXFR", "zone", zoneName, "serial", zone.SOASerial, "status", zone.Status, "client", client)
+
+	chunks := chunkRRs(s.buildZoneRRs(ctx, zone, recordSets), axfrMessageBytes)
+	ch := make(chan *dns.Envelope, len(chunks))
+	for _, rrs := range chunks {
 		ch <- &dns.Envelope{RR: rrs}
-		close(ch)
-	}()
+	}
+	close(ch)
 
-	if err := tr.Out(w, r, ch); err != nil {
+	if err := new(dns.Transfer).Out(w, r, ch); err != nil {
 		s.logger.Error("AXFR transfer failed", "zone", zoneName, "error", err)
 	}
+}
+
+func (s *XFRServer) replyLookupError(w dns.ResponseWriter, r *dns.Msg, zoneName string, err error) {
+	if errors.Is(err, domain.ErrNotFound) {
+		reply(w, r, dns.RcodeNotAuth)
+		return
+	}
+	s.logger.Error("failed to load zone", "zone", zoneName, "error", err)
+	reply(w, r, dns.RcodeServerFailure)
+}
+
+// axfrMessageBytes keeps each AXFR message well below the 64 KiB DNS message
+// limit, since dns.Transfer sends every envelope as one message.
+const axfrMessageBytes = 16 * 1024
+
+func chunkRRs(rrs []dns.RR, maxBytes int) [][]dns.RR {
+	var chunks [][]dns.RR
+	var cur []dns.RR
+	size := 0
+	for _, rr := range rrs {
+		n := dns.Len(rr)
+		if len(cur) > 0 && size+n > maxBytes {
+			chunks = append(chunks, cur)
+			cur, size = nil, 0
+		}
+		cur = append(cur, rr)
+		size += n
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
+
+func reply(w dns.ResponseWriter, r *dns.Msg, rcode int) {
+	m := new(dns.Msg)
+	m.SetRcode(r, rcode)
+	_ = w.WriteMsg(m)
 }

@@ -13,11 +13,13 @@ import (
 	"github.com/labstack/echo/v4"
 	echoMiddleware "github.com/labstack/echo/v4/middleware"
 
+	"github.com/Zu-rin/dns-recordset-api/internal/adapter/dnsnotify"
 	"github.com/Zu-rin/dns-recordset-api/internal/adapter/postgres"
 	"github.com/Zu-rin/dns-recordset-api/internal/api"
 	"github.com/Zu-rin/dns-recordset-api/internal/config"
 	"github.com/Zu-rin/dns-recordset-api/internal/handler"
 	"github.com/Zu-rin/dns-recordset-api/internal/handler/middleware"
+	"github.com/Zu-rin/dns-recordset-api/internal/port/notifier"
 	"github.com/Zu-rin/dns-recordset-api/internal/usecase"
 )
 
@@ -45,10 +47,18 @@ func main() {
 	recordSetRepo := postgres.NewRecordSetRepository(db)
 	txManager := postgres.NewTransactionManager(db)
 
+	// DNS NOTIFY is disabled when no secondary is configured
+	var zoneNotifier notifier.Notifier
+	if secondaries := nonEmpty(cfg.Secondaries); len(secondaries) > 0 {
+		zoneNotifier = dnsnotify.NewDNSNotifier(secondaries, logger)
+	} else {
+		slog.Warn("DNS_SECONDARY_SERVERS is empty, DNS NOTIFY disabled")
+	}
+
 	// Use cases
 	tenantUC := usecase.NewTenantUseCase(tenantRepo)
-	zoneUC := usecase.NewZoneUseCase(zoneRepo, txManager, nil, logger) // notifier added in Phase 4
-	recordSetUC := usecase.NewRecordSetUseCase(recordSetRepo, zoneRepo, txManager, nil, logger)
+	zoneUC := usecase.NewZoneUseCase(zoneRepo, zoneNotifier, logger)
+	recordSetUC := usecase.NewRecordSetUseCase(recordSetRepo, zoneRepo, txManager, zoneNotifier, logger)
 
 	// Handler
 	server := handler.NewServer(tenantUC, zoneUC, recordSetUC)
@@ -106,4 +116,14 @@ func main() {
 		slog.Error("server forced shutdown", "error", err)
 	}
 	slog.Info("server stopped")
+}
+
+func nonEmpty(values []string) []string {
+	var out []string
+	for _, v := range values {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }

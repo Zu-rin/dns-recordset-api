@@ -25,6 +25,7 @@ type RecordSet struct {
 	Type      RRType
 	TTL       uint32
 	Records   []Record
+	Version   int64 // Optimistic locking for record set updates
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

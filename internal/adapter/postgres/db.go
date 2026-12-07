@@ -2,10 +2,14 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
-	"github.com/jmoiron/sqlx"
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jmoiron/sqlx"
+
+	"github.com/Zu-rin/dns-recordset-api/internal/domain"
 
 	"github.com/Zu-rin/dns-recordset-api/internal/config"
 )
@@ -58,4 +62,13 @@ func getExecutor(ctx context.Context, db *sqlx.DB) sqlx.ExtContext {
 		return tx
 	}
 	return db
+}
+
+// wrapWriteErr maps a unique constraint violation to domain.ErrConflict.
+func wrapWriteErr(msg string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return fmt.Errorf("%w: %s", domain.ErrConflict, pgErr.ConstraintName)
+	}
+	return fmt.Errorf("%s: %w", msg, err)
 }

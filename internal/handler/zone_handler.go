@@ -85,6 +85,7 @@ func (s *Server) UpdateZone(ctx echo.Context, zoneID api.ZoneID, params api.Upda
 	if req.Soa != nil {
 		applySOAParams(&existing.SOA, req.Soa)
 	}
+	existing.Version = req.Version
 
 	if err := s.zoneSvc.Update(ctx.Request().Context(), tenantID, existing); err != nil {
 		return writeErr(ctx, err)

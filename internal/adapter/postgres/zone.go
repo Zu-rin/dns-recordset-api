@@ -51,25 +51,6 @@ func (r *zoneRow) toDomain() *domain.Zone {
 	}
 }
 
-func zoneToRow(z *domain.Zone) *zoneRow {
-	return &zoneRow{
-		ID:            string(z.ID),
-		TenantID:      string(z.TenantID),
-		Name:          z.Name,
-		Status:        string(z.Status),
-		SOASerial:     int64(z.SOASerial),
-		SOAPrimaryNS:  z.SOA.PrimaryNS,
-		SOAAdminEmail: z.SOA.AdminEmail,
-		SOARefresh:    int(z.SOA.Refresh),
-		SOARetry:      int(z.SOA.Retry),
-		SOAExpire:     int(z.SOA.Expire),
-		SOAMinimumTTL: int(z.SOA.MinimumTTL),
-		Version:       z.Version,
-		CreatedAt:     z.CreatedAt,
-		UpdatedAt:     z.UpdatedAt,
-	}
-}
-
 const zoneColumns = `id, tenant_id, name, status, soa_serial, soa_primary_ns, soa_admin_email, soa_refresh, soa_retry, soa_expire, soa_minimum_ttl, version, created_at, updated_at`
 
 type ZoneRepository struct {
@@ -91,19 +72,26 @@ func (r *ZoneRepository) Create(ctx context.Context, zone *domain.Zone) error {
 	if zone.Status == "" {
 		zone.Status = domain.ZoneStatusActive
 	}
-	if zone.SOASerial == 0 {
-		zone.SOASerial = zone.IncrementSerial(now)
-	}
-
+	// Secondaries may still hold a deleted zone of the same name, so the serial
+	// continues from it; a lower serial would never be transferred.
 	exec := getExecutor(ctx, r.db)
-	row := zoneToRow(zone)
-	_, err := sqlx.NamedExecContext(ctx, exec,
+	var serial int64
+	err := exec.QueryRowxContext(ctx,
 		`INSERT INTO zones (id, tenant_id, name, status, soa_serial, soa_primary_ns, soa_admin_email, soa_refresh, soa_retry, soa_expire, soa_minimum_ttl, version, created_at, updated_at)
-		 VALUES (:id, :tenant_id, :name, :status, :soa_serial, :soa_primary_ns, :soa_admin_email, :soa_refresh, :soa_retry, :soa_expire, :soa_minimum_ttl, :version, :created_at, :updated_at)`,
-		row)
+		 SELECT $1, $2, $3::varchar, $4,
+		        GREATEST($5::bigint, COALESCE((SELECT MAX(soa_serial) FROM zones WHERE name = $3::varchar), 0) + 1),
+		        $6, $7, $8, $9, $10, $11, $12, $13, $13
+		 RETURNING soa_serial`,
+		string(zone.ID), string(zone.TenantID), zone.Name, string(zone.Status),
+		int64(domain.NextSerial(0, now)),
+		zone.SOA.PrimaryNS, zone.SOA.AdminEmail,
+		int(zone.SOA.Refresh), int(zone.SOA.Retry), int(zone.SOA.Expire), int(zone.SOA.MinimumTTL),
+		zone.Version, now,
+	).Scan(&serial)
 	if err != nil {
-		return fmt.Errorf("failed to create zone: %w", err)
+		return wrapWriteErr("failed to create zone", err)
 	}
+	zone.SOASerial = uint32(serial)
 	return nil
 }
 
@@ -117,20 +105,6 @@ func (r *ZoneRepository) GetByID(ctx context.Context, id domain.ZoneID) (*domain
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get zone: %w", err)
-	}
-	return row.toDomain(), nil
-}
-
-func (r *ZoneRepository) GetByName(ctx context.Context, name string) (*domain.Zone, error) {
-	exec := getExecutor(ctx, r.db)
-	var row zoneRow
-	err := sqlx.GetContext(ctx, exec, &row,
-		`SELECT `+zoneColumns+` FROM zones WHERE name = $1`, name)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, domain.ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to get zone by name: %w", err)
 	}
 	return row.toDomain(), nil
 }
@@ -181,124 +155,136 @@ func (r *ZoneRepository) ListAll(ctx context.Context, offset, limit int) ([]*dom
 	return zones, total, nil
 }
 
-func (r *ZoneRepository) Update(ctx context.Context, zone *domain.Zone) error {
-	zone.UpdatedAt = time.Now()
+// nextSerialSQL is domain.NextSerial evaluated on the locked row.
+// epochParam is the placeholder holding the Unix time of now.
+func nextSerialSQL(epochParam string) string {
+	return `GREATEST(soa_serial + 1, ` + epochParam + `)`
+}
+
+func (r *ZoneRepository) Update(ctx context.Context, zone *domain.Zone, now time.Time) error {
 	exec := getExecutor(ctx, r.db)
-	row := zoneToRow(zone)
-	result, err := sqlx.NamedExecContext(ctx, exec,
+	var serial int64
+	err := exec.QueryRowxContext(ctx,
 		`UPDATE zones SET
-			name = :name, status = :status,
-			soa_primary_ns = :soa_primary_ns, soa_admin_email = :soa_admin_email,
-			soa_refresh = :soa_refresh, soa_retry = :soa_retry,
-			soa_expire = :soa_expire, soa_minimum_ttl = :soa_minimum_ttl,
-			version = version + 1, updated_at = :updated_at
-		 WHERE id = :id AND version = :version`,
-		row)
+			soa_primary_ns = $1, soa_admin_email = $2,
+			soa_refresh = $3, soa_retry = $4, soa_expire = $5, soa_minimum_ttl = $6,
+			soa_serial = `+nextSerialSQL("$7")+`,
+			version = version + 1, updated_at = NOW()
+		 WHERE id = $8 AND version = $9 AND status != 'DELETED'
+		 RETURNING soa_serial, version, updated_at`,
+		zone.SOA.PrimaryNS, zone.SOA.AdminEmail,
+		int(zone.SOA.Refresh), int(zone.SOA.Retry), int(zone.SOA.Expire), int(zone.SOA.MinimumTTL),
+		now.Unix(), string(zone.ID), zone.Version,
+	).Scan(&serial, &zone.Version, &zone.UpdatedAt)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrVersionConflict
+		}
 		return fmt.Errorf("failed to update zone: %w", err)
 	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return domain.ErrVersionConflict
-	}
-	zone.Version++
+	zone.SOASerial = uint32(serial)
 	return nil
 }
 
-func (r *ZoneRepository) Delete(ctx context.Context, id domain.ZoneID) error {
+func (r *ZoneRepository) Delete(ctx context.Context, id domain.ZoneID, now time.Time) (uint32, error) {
 	exec := getExecutor(ctx, r.db)
-	result, err := exec.ExecContext(ctx,
-		`UPDATE zones SET status = 'DELETED', updated_at = NOW() WHERE id = $1 AND status != 'DELETED'`,
-		string(id))
+	var serial int64
+	err := exec.QueryRowxContext(ctx,
+		`UPDATE zones SET status = 'DELETED', soa_serial = `+nextSerialSQL("$2")+`, updated_at = NOW()
+		 WHERE id = $1 AND status != 'DELETED'
+		 RETURNING soa_serial`,
+		string(id), now.Unix(),
+	).Scan(&serial)
 	if err != nil {
-		return fmt.Errorf("failed to delete zone: %w", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, domain.ErrNotFound
+		}
+		return 0, fmt.Errorf("failed to delete zone: %w", err)
 	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
+	return uint32(serial), nil
 }
 
-func (r *ZoneRepository) GetZoneWithRecords(ctx context.Context, zoneName string) (*domain.Zone, []*domain.RecordSet, error) {
+func (r *ZoneRepository) BumpSerial(ctx context.Context, id domain.ZoneID, now time.Time) (uint32, error) {
 	exec := getExecutor(ctx, r.db)
+	var serial int64
+	err := exec.QueryRowxContext(ctx,
+		`UPDATE zones SET soa_serial = `+nextSerialSQL("$2")+`, updated_at = NOW()
+		 WHERE id = $1 AND status = 'ACTIVE'
+		 RETURNING soa_serial`,
+		string(id), now.Unix(),
+	).Scan(&serial)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, domain.ErrZoneNotActive
+		}
+		return 0, fmt.Errorf("failed to bump serial: %w", err)
+	}
+	return uint32(serial), nil
+}
+
+func (r *ZoneRepository) GetForTransfer(ctx context.Context, name string) (*domain.Zone, []*domain.RecordSet, error) {
+	// One snapshot, so the serial and the records always belong together.
+	tx, err := r.db.BeginTxx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 
 	var zRow zoneRow
-	err := sqlx.GetContext(ctx, exec, &zRow,
-		`SELECT `+zoneColumns+` FROM zones WHERE name = $1 AND status = 'ACTIVE'`, zoneName)
+	err = sqlx.GetContext(ctx, tx, &zRow,
+		`SELECT `+zoneColumns+` FROM zones WHERE name = $1
+		 ORDER BY (status = 'ACTIVE') DESC, updated_at DESC
+		 LIMIT 1`, name)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, domain.ErrNotFound
 		}
 		return nil, nil, fmt.Errorf("failed to get zone: %w", err)
 	}
+	zone := zRow.toDomain()
+	if zone.Status != domain.ZoneStatusActive {
+		return zone, nil, nil
+	}
 
 	type rsWithRecord struct {
-		RSID      string         `db:"rs_id"`
-		RSName    string         `db:"rs_name"`
-		RSType    string         `db:"rs_type"`
-		RSTTL     int            `db:"rs_ttl"`
-		RecValue  sql.NullString `db:"rec_value"`
-		RecPrio   sql.NullInt16  `db:"rec_priority"`
+		RSID     string         `db:"rs_id"`
+		RSName   string         `db:"rs_name"`
+		RSType   string         `db:"rs_type"`
+		RSTTL    int            `db:"rs_ttl"`
+		RecValue sql.NullString `db:"rec_value"`
 	}
 
 	var joined []rsWithRecord
-	err = sqlx.SelectContext(ctx, exec, &joined,
+	err = sqlx.SelectContext(ctx, tx, &joined,
 		`SELECT rs.id AS rs_id, rs.name AS rs_name, rs.type AS rs_type, rs.ttl AS rs_ttl,
-		        rec.value AS rec_value, rec.priority AS rec_priority
+		        rec.value AS rec_value
 		 FROM record_sets rs
 		 LEFT JOIN records rec ON rec.record_set_id = rs.id
 		 WHERE rs.zone_id = $1
-		 ORDER BY rs.name, rs.type, rec.value`, string(zRow.ID))
+		 ORDER BY rs.name, rs.type, rec.value`, zRow.ID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get zone records: %w", err)
 	}
 
 	rsMap := make(map[string]*domain.RecordSet)
-	var rsOrder []string
+	var recordSets []*domain.RecordSet
 	for _, j := range joined {
-		key := j.RSID
-		rs, exists := rsMap[key]
+		rs, exists := rsMap[j.RSID]
 		if !exists {
 			rs = &domain.RecordSet{
 				ID:     domain.RecordSetID(j.RSID),
-				ZoneID: domain.ZoneID(zRow.ID),
+				ZoneID: zone.ID,
 				Name:   j.RSName,
 				Type:   domain.RRType(j.RSType),
 				TTL:    uint32(j.RSTTL),
 			}
-			rsMap[key] = rs
-			rsOrder = append(rsOrder, key)
+			rsMap[j.RSID] = rs
+			recordSets = append(recordSets, rs)
 		}
 		if j.RecValue.Valid {
-			rec := domain.Record{Value: j.RecValue.String}
-			if j.RecPrio.Valid {
-				p := uint16(j.RecPrio.Int16)
-				rec.Priority = &p
-			}
-			rs.Records = append(rs.Records, rec)
+			rs.Records = append(rs.Records, domain.Record{Value: j.RecValue.String})
 		}
 	}
 
-	recordSets := make([]*domain.RecordSet, len(rsOrder))
-	for i, key := range rsOrder {
-		recordSets[i] = rsMap[key]
-	}
-
-	return zRow.toDomain(), recordSets, nil
-}
-
-func (r *ZoneRepository) IncrementSerialAndVersion(ctx context.Context, id domain.ZoneID, newSerial uint32) error {
-	exec := getExecutor(ctx, r.db)
-	result, err := exec.ExecContext(ctx,
-		`UPDATE zones SET soa_serial = $1, version = version + 1, updated_at = NOW() WHERE id = $2`,
-		int64(newSerial), string(id))
-	if err != nil {
-		return fmt.Errorf("failed to increment serial: %w", err)
-	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
+	return zone, recordSets, nil
 }

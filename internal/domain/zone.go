@@ -20,7 +20,7 @@ type Zone struct {
 	Status    ZoneStatus
 	SOASerial uint32
 	SOA       SOAParams
-	Version   int64 // Optimistic locking
+	Version   int64 // Optimistic locking for zone updates
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -34,12 +34,12 @@ type SOAParams struct {
 	MinimumTTL uint32
 }
 
-// IncrementSerial generates the next SOA serial using Unix epoch time.
-// If the current serial is already >= the current epoch, it increments by 1.
-func (z *Zone) IncrementSerial(now time.Time) uint32 {
+// NextSerial returns the SOA serial that follows current: the Unix epoch of now,
+// or current+1 when current has already reached it, so the serial always increases.
+func NextSerial(current uint32, now time.Time) uint32 {
 	epoch := uint32(now.Unix())
-	if z.SOASerial >= epoch {
-		return z.SOASerial + 1
+	if current >= epoch {
+		return current + 1
 	}
 	return epoch
 }

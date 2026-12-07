@@ -26,9 +26,9 @@ Go-based DNS as a Service. Manages DNS zones and record sets via REST API, with 
 
 ### Flow
 
-1. API modifies DB, increments SOA serial (Unix epoch)
+1. API modifies DB and increments the SOA serial in the same transaction
 2. API sends DNS NOTIFY to BIND9 slaves
-3. BIND9 sends AXFR request to XFRer
+3. BIND9 queries the SOA serial from XFRer, then requests AXFR if it is newer
 4. XFRer reads DB, responds with zone data
 5. BIND9 serves updated records to clients
 
@@ -37,7 +37,7 @@ Go-based DNS as a Service. Manages DNS zones and record sets via REST API, with 
 | Component | Binary | Deployment | Role |
 |-----------|--------|------------|------|
 | API | `cmd/api` | K8s | REST API for zone/record CRUD |
-| XFRer | `cmd/xfrer` | K8s or VM | Hidden primary, serves AXFR |
+| XFRer | `cmd/xfrer` | K8s or VM | Hidden primary, serves SOA and AXFR |
 | Migrate | `cmd/migrate` | Job/CLI | DB migrations |
 
 ## Architecture Pattern
@@ -52,6 +52,7 @@ Handler/XFRer (Adapter)  -->  UseCase  -->  Port (Interface)  -->  Domain (Entit
 - **Port**: Repository/Service/Notifier interfaces
 - **UseCase**: Business logic orchestration
 - **Adapter**: PostgreSQL repos, HTTP handlers, DNS notifier, XFRer server
+- **dnsrr**: Record value parsing shared by API validation and XFRer
 
 ## Project Layout
 
@@ -65,7 +66,8 @@ internal/
   domain/                             # Entities, errors
   port/{repository,service,notifier}/ # Interfaces
   usecase/                            # Business logic
-  adapter/{postgres,mysql,dnsnotify}/ # DB & DNS implementations
+  dnsrr/                              # RDATA parsing and validation
+  adapter/{postgres,dnsnotify}/       # DB & DNS implementations
   handler/                            # ServerInterface implementation
   handler/middleware/                  # Echo middleware (admin auth)
   xfrer/                              # DNS server (AXFR)
@@ -86,21 +88,42 @@ Tenant (1) --< Zone (1) --< RecordSet (1) --< Record
 
 - **Tenant**: `id(UUIDv7), name, is_admin` - Super admin can access all resources
 - **Zone**: `id(UUIDv7), tenant_id, name(FQDN), status, soa_serial, soa_params, version`
-- **RecordSet**: `id(UUIDv7), zone_id, name, type, ttl` - Unique per (zone_id, name, type)
-- **Record**: `id(UUIDv7), record_set_id, value, priority`
+- **RecordSet**: `id(UUIDv7), zone_id, name, type, ttl, version` - Unique per (zone_id, name, type)
+- **Record**: `id(UUIDv7), record_set_id, value` - `value` is RDATA in presentation format
 
-### SOA Serial: Unix epoch time (current serial >= epoch ? serial+1 : epoch)
+### SOA Serial
+
+- Unix epoch time (current serial >= epoch ? serial+1 : epoch), computed in a single UPDATE so concurrent changes never share a serial
+- A re-created zone continues from the serial of the deleted zone with the same name
+
+### Record Values
+
+Values are RDATA in zone file presentation format, parsed with miekg/dns.
+Relative names are resolved against the zone and stored as absolute names.
+
+| Type | Example value |
+|---|---|
+| A / AAAA | `192.0.2.1` / `2001:db8::1` |
+| CNAME / NS / PTR | `www.example.com.` (or relative `www`) |
+| MX | `10 mail.example.com.` |
+| SRV | `10 60 5060 sip.example.com.` (priority weight port target) |
+| TXT | `"v=spf1 -all"` (quoted) |
+| CAA | `0 issue "letsencrypt.org"` |
+
+Rejected: unparsable values, duplicates, more than one CNAME, CNAME at the apex.
 
 ## Database
 
-PostgreSQL primary, MySQL-ready via repository pattern.
+PostgreSQL. Other DBs can be added as new adapters behind the repository interfaces.
 
 ```sql
 tenants     -> id, name, description, is_admin
-zones       -> id, tenant_id, name(UNIQUE), status, soa_*, version
-record_sets -> id, zone_id, name, type, ttl, UNIQUE(zone_id, name, type)
-records     -> id, record_set_id, value, priority, UNIQUE(record_set_id, value)
+zones       -> id, tenant_id, name(UNIQUE while not DELETED), status, soa_*, version
+record_sets -> id, zone_id, name, type, ttl, version, UNIQUE(zone_id, name, type)
+records     -> id, record_set_id, value, UNIQUE(record_set_id, value)
 ```
+
+Unique violations are returned as 409.
 
 DB abstraction: Repository interfaces in `port/`, separate implementations per DB in `adapter/`. TransactionManager uses context propagation.
 
@@ -126,23 +149,36 @@ Framework: **Echo v4** + **oapi-codegen** (OpenAPI 3.0 code generation)
 GET /healthz, /readyz
 ```
 
+### Optimistic Locking
+
+`PUT /v1/zones/{zoneID}` and `PUT /v1/zones/{zoneID}/recordsets/{rsID}` require the `version` from the last read.
+A mismatch returns 409. Record set changes do not change the zone version.
+
 ### Multi-tenancy
 
 Shared DB + row-level filtering via `tenant_id`. Auth placeholder: `X-Tenant-ID` header, replaceable with JWT middleware.
+
+Admin routes require an existing admin tenant, so the first one must be inserted into the DB directly.
 
 ## XFRer
 
 Library: **miekg/dns**
 
-- Listens TCP :53 for AXFR only (REFUSED for other queries)
-- `GetZoneWithRecords()` -> build SOA + RRs + SOA -> `Transfer.Out()`
-- ACL for allowed BIND9 client IPs
+- Listens on UDP and TCP :53
+  - SOA query (UDP/TCP): lets secondaries compare serials before transferring
+  - AXFR (TCP only): SOA + RRs + SOA, split into messages of up to 16 KiB
+  - Anything else: REFUSED. Unknown zone: NOTAUTH
+- ACL for allowed BIND9 client IPs, applied to all queries
+- Reads zone and records in one read-only snapshot, so serial and data always match
+- Adds the SOA primary NS as apex NS when the zone has none, since secondaries reject a zone without NS
+- A deleted zone is served as an empty zone (SOA + NS) with a bumped serial, so its records stop resolving.
+  Removing the zone from BIND9 configuration is not automated yet
 
 ## DNS NOTIFY
 
-- Post-commit async goroutine in usecase layer
-- UDP NOTIFY with SOA serial to all configured BIND9 slaves
-- Failure logged, BIND9 SOA refresh as fallback
+- Post-commit async goroutine in usecase layer, 5s timeout
+- UDP NOTIFY with SOA serial to all servers in `DNS_SECONDARY_SERVERS` (disabled when empty)
+- Failure (including non-NOERROR rcode) logged, BIND9 SOA refresh as fallback
 
 ## Tech Stack
 
@@ -163,11 +199,14 @@ Library: **miekg/dns**
 # Start playground (PostgreSQL, API, XFRer, BIND9)
 make playground-up
 
-# Run E2E test (create tenant/zone/records, verify DNS)
+# Run unit tests
+make test
+
+# Run E2E test (create/update/delete via API, verify each change with dig)
 make playground-test
 
-# Manual verification
-dig @localhost -p 1053 www.example.com A
+# Manual verification (TCP, since Docker Desktop may not forward UDP)
+dig @127.0.0.1 -p 1053 +tcp www.example.com A
 
 # Stop and cleanup
 make playground-down

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -50,6 +51,8 @@ func writeErr(ctx echo.Context, err error) error {
 	case errors.Is(err, domain.ErrZoneNotActive):
 		return ctx.JSON(http.StatusBadRequest, api.ErrorResponse{Error: err.Error()})
 	default:
+		slog.ErrorContext(ctx.Request().Context(), "request failed",
+			"method", ctx.Request().Method, "path", ctx.Path(), "error", err)
 		return ctx.JSON(http.StatusInternalServerError, api.ErrorResponse{Error: "internal server error"})
 	}
 }

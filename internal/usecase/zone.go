@@ -5,46 +5,42 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/Zu-rin/dns-recordset-api/internal/dnsrr"
 	"github.com/Zu-rin/dns-recordset-api/internal/domain"
 	"github.com/Zu-rin/dns-recordset-api/internal/port/notifier"
 	"github.com/Zu-rin/dns-recordset-api/internal/port/repository"
 )
 
 type ZoneUseCase struct {
-	zoneRepo  repository.ZoneRepository
-	txManager repository.TransactionManager
-	notifier  notifier.Notifier
-	logger    *slog.Logger
+	zoneRepo repository.ZoneRepository
+	notify   zoneNotifier
+	now      func() time.Time
 }
 
 func NewZoneUseCase(
 	zoneRepo repository.ZoneRepository,
-	txManager repository.TransactionManager,
 	notifier notifier.Notifier,
 	logger *slog.Logger,
 ) *ZoneUseCase {
 	return &ZoneUseCase{
-		zoneRepo:  zoneRepo,
-		txManager: txManager,
-		notifier:  notifier,
-		logger:    logger,
+		zoneRepo: zoneRepo,
+		notify:   zoneNotifier{notifier: notifier, logger: logger},
+		now:      time.Now,
 	}
 }
 
 func (u *ZoneUseCase) Create(ctx context.Context, tenantID domain.TenantID, zone *domain.Zone) error {
+	name, err := dnsrr.NormalizeZoneName(zone.Name)
+	if err != nil {
+		return err
+	}
+	zone.Name = name
 	zone.TenantID = tenantID
 	return u.zoneRepo.Create(ctx, zone)
 }
 
 func (u *ZoneUseCase) GetByID(ctx context.Context, tenantID domain.TenantID, id domain.ZoneID) (*domain.Zone, error) {
-	zone, err := u.zoneRepo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if zone.TenantID != tenantID {
-		return nil, domain.ErrForbidden
-	}
-	return zone, nil
+	return getOwnedZone(ctx, u.zoneRepo, tenantID, id)
 }
 
 func (u *ZoneUseCase) List(ctx context.Context, tenantID domain.TenantID, offset, limit int) ([]*domain.Zone, int64, error) {
@@ -55,52 +51,27 @@ func (u *ZoneUseCase) ListAll(ctx context.Context, offset, limit int) ([]*domain
 	return u.zoneRepo.ListAll(ctx, offset, limit)
 }
 
+// Update saves zone.SOA if zone.Version is still the current version.
 func (u *ZoneUseCase) Update(ctx context.Context, tenantID domain.TenantID, zone *domain.Zone) error {
-	existing, err := u.zoneRepo.GetByID(ctx, zone.ID)
-	if err != nil {
+	if _, err := getOwnedZone(ctx, u.zoneRepo, tenantID, zone.ID); err != nil {
 		return err
 	}
-	if existing.TenantID != tenantID {
-		return domain.ErrForbidden
-	}
-
-	zone.TenantID = tenantID
-	zone.Version = existing.Version
-
-	var newSerial uint32
-	err = u.txManager.WithTransaction(ctx, func(txCtx context.Context) error {
-		if err := u.zoneRepo.Update(txCtx, zone); err != nil {
-			return err
-		}
-		newSerial = existing.IncrementSerial(time.Now())
-		return u.zoneRepo.IncrementSerialAndVersion(txCtx, zone.ID, newSerial)
-	})
-	if err != nil {
+	if err := u.zoneRepo.Update(ctx, zone, u.now()); err != nil {
 		return err
 	}
-
-	u.notifyAsync(zone.Name, newSerial)
+	u.notify.zoneChanged(zone.Name, zone.SOASerial)
 	return nil
 }
 
 func (u *ZoneUseCase) Delete(ctx context.Context, tenantID domain.TenantID, id domain.ZoneID) error {
-	zone, err := u.zoneRepo.GetByID(ctx, id)
+	zone, err := getOwnedZone(ctx, u.zoneRepo, tenantID, id)
 	if err != nil {
 		return err
 	}
-	if zone.TenantID != tenantID {
-		return domain.ErrForbidden
+	serial, err := u.zoneRepo.Delete(ctx, id, u.now())
+	if err != nil {
+		return err
 	}
-	return u.zoneRepo.Delete(ctx, id)
-}
-
-func (u *ZoneUseCase) notifyAsync(zoneName string, serial uint32) {
-	if u.notifier == nil {
-		return
-	}
-	go func() {
-		if err := u.notifier.NotifyZoneChanged(context.Background(), zoneName, serial); err != nil {
-			u.logger.Error("failed to send DNS NOTIFY", "zone", zoneName, "error", err)
-		}
-	}()
+	u.notify.zoneChanged(zone.Name, serial)
+	return nil
 }
