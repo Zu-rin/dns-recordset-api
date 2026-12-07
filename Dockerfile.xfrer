@@ -6,7 +6,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -o /xfrer ./cmd/xfrer
 
-FROM alpine:3.20
+FROM alpine:3.25
 RUN apk --no-cache add ca-certificates
 COPY --from=builder /xfrer /xfrer
 EXPOSE 53
