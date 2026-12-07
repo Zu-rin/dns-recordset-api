@@ -72,8 +72,8 @@ func (r *ZoneRepository) Create(ctx context.Context, zone *domain.Zone) error {
 	if zone.Status == "" {
 		zone.Status = domain.ZoneStatusActive
 	}
-	// Secondaries may still hold a deleted zone of the same name, so the serial
-	// continues from it; a lower serial would never be transferred.
+	// A secondary may not have removed a deleted zone of the same name yet, so the
+	// serial continues from it; a lower serial would never be transferred.
 	exec := getExecutor(ctx, r.db)
 	var serial int64
 	err := exec.QueryRowxContext(ctx,
@@ -186,22 +186,18 @@ func (r *ZoneRepository) Update(ctx context.Context, zone *domain.Zone, now time
 	return nil
 }
 
-func (r *ZoneRepository) Delete(ctx context.Context, id domain.ZoneID, now time.Time) (uint32, error) {
+func (r *ZoneRepository) Delete(ctx context.Context, id domain.ZoneID) error {
 	exec := getExecutor(ctx, r.db)
-	var serial int64
-	err := exec.QueryRowxContext(ctx,
-		`UPDATE zones SET status = 'DELETED', soa_serial = `+nextSerialSQL("$2")+`, updated_at = NOW()
-		 WHERE id = $1 AND status != 'DELETED'
-		 RETURNING soa_serial`,
-		string(id), now.Unix(),
-	).Scan(&serial)
+	result, err := exec.ExecContext(ctx,
+		`UPDATE zones SET status = 'DELETED', updated_at = NOW() WHERE id = $1 AND status != 'DELETED'`,
+		string(id))
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, domain.ErrNotFound
-		}
-		return 0, fmt.Errorf("failed to delete zone: %w", err)
+		return fmt.Errorf("failed to delete zone: %w", err)
 	}
-	return uint32(serial), nil
+	if n, _ := result.RowsAffected(); n == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
 }
 
 func (r *ZoneRepository) BumpSerial(ctx context.Context, id domain.ZoneID, now time.Time) (uint32, error) {
@@ -232,9 +228,7 @@ func (r *ZoneRepository) GetForTransfer(ctx context.Context, name string) (*doma
 
 	var zRow zoneRow
 	err = sqlx.GetContext(ctx, tx, &zRow,
-		`SELECT `+zoneColumns+` FROM zones WHERE name = $1
-		 ORDER BY (status = 'ACTIVE') DESC, updated_at DESC
-		 LIMIT 1`, name)
+		`SELECT `+zoneColumns+` FROM zones WHERE name = $1 AND status = 'ACTIVE'`, name)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, domain.ErrNotFound
@@ -242,9 +236,6 @@ func (r *ZoneRepository) GetForTransfer(ctx context.Context, name string) (*doma
 		return nil, nil, fmt.Errorf("failed to get zone: %w", err)
 	}
 	zone := zRow.toDomain()
-	if zone.Status != domain.ZoneStatusActive {
-		return zone, nil, nil
-	}
 
 	type rsWithRecord struct {
 		RSID     string         `db:"rs_id"`

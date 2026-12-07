@@ -23,6 +23,7 @@ import urllib.request
 API = "http://localhost:8080/v1"
 COMPOSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker-compose.yaml")
 ZONE = "example.com."
+CATALOG = "catalog.dnsaas.internal."
 PROPAGATION_TIMEOUT = 10
 
 # Admin tenant registered by the API on startup from playground/api-config.yaml
@@ -77,6 +78,33 @@ def wait_for(name: str, rtype: str, want: list[str]):
         time.sleep(0.5)
 
 
+def dig_status(name: str, rtype: str) -> str:
+    result = subprocess.run(
+        ["dig", "@127.0.0.1", "-p", "1053", "+tcp", "+time=2", "+tries=1", name, rtype],
+        capture_output=True, text=True,
+    )
+    for line in result.stdout.splitlines():
+        if "status:" in line:
+            return line.split("status:")[1].split(",")[0].strip()
+    raise TestFailure(f"dig {name} {rtype}: no status in output: {result.stdout.strip()}")
+
+
+def wait_for_status(name: str, rtype: str, want: str):
+    deadline = time.time() + PROPAGATION_TIMEOUT
+    while True:
+        got = dig_status(name, rtype)
+        if got == want:
+            print(f"  OK  {name:28s} {rtype:5s} -> {got}")
+            return
+        if time.time() > deadline:
+            raise TestFailure(f"{name} {rtype}: status {got}, want {want}")
+        time.sleep(0.5)
+
+
+def catalog_member(zone_id: str) -> str:
+    return f"{zone_id}.zones.{CATALOG}"
+
+
 def wait_for_serial(serial: int):
     deadline = time.time() + PROPAGATION_TIMEOUT
     while True:
@@ -114,6 +142,12 @@ def main():
     })
     zone_id = zone["id"]
     print(f"  zone {zone_id} serial {zone['soa_serial']}")
+
+    section("Zone is added to BIND9 through the catalog zone")
+    wait_for(catalog_member(zone_id), "PTR", [ZONE])
+    wait_for_serial(zone["soa_serial"])
+    api("POST", "/zones", tenant_id, {"name": f"zones.{CATALOG}"}, expect=400)
+    print("  OK  catalog zone name is reserved (400)")
 
     section("Create record sets")
     record_sets = {}
@@ -184,15 +218,21 @@ def main():
     api("DELETE", f"/zones/{zone_id}/recordsets/{record_sets[('app', 'CNAME')]['id']}", tenant_id, expect=204)
     wait_for("app.example.com", "CNAME", [])
 
-    section("Delete zone")
+    section("Delete zone: removed from the catalog and from BIND9")
     api("DELETE", f"/zones/{zone_id}", tenant_id, expect=204)
     api("GET", f"/zones/{zone_id}", tenant_id, expect=404)
-    wait_for("www.example.com", "A", [])
+    wait_for(catalog_member(zone_id), "PTR", [])
+    wait_for_status("www.example.com", "A", "REFUSED")
 
     section("Re-create zone with the same name")
-    zone_id = api("POST", "/zones", tenant_id, {"name": ZONE})["id"]
-    api("DELETE", f"/zones/{zone_id}", tenant_id, expect=204)
-    print("  OK  re-created and deleted")
+    zone = api("POST", "/zones", tenant_id, {"name": ZONE})
+    new_id = zone["id"]
+    wait_for(catalog_member(new_id), "PTR", [ZONE])
+    wait_for_serial(zone["soa_serial"])
+    # Records of the deleted zone must not come back
+    wait_for("www.example.com", "A", [])
+    api("DELETE", f"/zones/{new_id}", tenant_id, expect=204)
+    wait_for_status(ZONE, "SOA", "REFUSED")
 
     print("\nAll checks passed.")
 

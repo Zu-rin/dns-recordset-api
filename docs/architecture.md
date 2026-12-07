@@ -26,11 +26,19 @@ Go-based DNS as a Service. Manages DNS zones and record sets via REST API, with 
 
 ### Flow
 
+Record changes:
+
 1. API modifies DB and increments the SOA serial in the same transaction
-2. API sends DNS NOTIFY to BIND9 slaves
+2. API sends DNS NOTIFY to BIND9 secondaries
 3. BIND9 queries the SOA serial from XFRer, then requests AXFR if it is newer
 4. XFRer reads DB, responds with zone data
 5. BIND9 serves updated records to clients
+
+Zone creation and deletion:
+
+1. API creates or deletes the zone and increments the catalog zone serial in the same transaction
+2. API sends DNS NOTIFY for the catalog zone
+3. BIND9 transfers the catalog zone, then adds zones that joined it (and transfers them) and removes zones that left it
 
 ## Components
 
@@ -121,6 +129,7 @@ PostgreSQL. Other DBs can be added as new adapters behind the repository interfa
 ```sql
 tenants     -> id, name, description, is_admin
 zones       -> id, tenant_id, name(UNIQUE while not DELETED), status, soa_*, version
+catalog     -> soa_serial (single row)
 record_sets -> id, zone_id, name, type, ttl, version, UNIQUE(zone_id, name, type)
 records     -> id, record_set_id, value, UNIQUE(record_set_id, value)
 ```
@@ -178,15 +187,34 @@ Library: **miekg/dns**
   - AXFR (TCP only): SOA + RRs + SOA, split into messages of up to 16 KiB
   - Anything else: REFUSED. Unknown zone: NOTAUTH
 - ACL for allowed BIND9 client IPs, applied to all queries
+- Serves active zones only. Deleted, pending and unknown zones: NOTAUTH
 - Reads zone and records in one read-only snapshot, so serial and data always match
 - Adds the SOA primary NS as apex NS when the zone has none, since secondaries reject a zone without NS
-- A deleted zone is served as an empty zone (SOA + NS) with a bumped serial, so its records stop resolving.
-  Removing the zone from BIND9 configuration is not automated yet
+- Also serves the catalog zone (see below)
+
+## Catalog Zone
+
+XFRer serves a catalog zone (RFC 9432, version 2) that lists all active zones. BIND9 is configured with this one zone only, and adds or removes member zones as the catalog changes.
+
+```
+catalog.dnsaas.internal.                       0 IN SOA invalid. invalid. <serial> 300 60 2419200 0
+catalog.dnsaas.internal.                       0 IN NS  invalid.
+version.catalog.dnsaas.internal.               0 IN TXT "2"
+<zone id>.zones.catalog.dnsaas.internal.       0 IN PTR example.com.
+```
+
+- Name: `dns.catalog_zone` (API) and `catalog_zone` (XFRer), default `catalog.dnsaas.internal.`. Both must match the BIND9 config
+- Tenants cannot create zones at or below the catalog zone name (400)
+- Member label is the zone ID. A re-created zone gets a new ID, so BIND9 treats it as a new zone and does not keep data of the deleted one
+- The serial is stored in the `catalog` table and bumped with `GREATEST(serial + 1, epoch)` in the transaction that creates or deletes a zone. All zone creations and deletions therefore wait on this one row; record changes do not touch it
+- SOA expire is 4 weeks, since a secondary stops updating every member zone once the catalog expires
+- BIND9 config: `deploy/bind9/named.conf.example`. BIND9 applies catalog changes at most every `min-update-interval` (default 5s)
 
 ## DNS NOTIFY
 
 - Post-commit async goroutine in usecase layer, 5s timeout
 - UDP NOTIFY with SOA serial to all servers in `dns.secondary_servers` (disabled when empty)
+- Record set and SOA changes notify the zone; zone creation and deletion notify the catalog zone
 - Failure (including non-NOERROR rcode) logged, BIND9 SOA refresh as fallback
 - NOTIFY comes from the API, not from the zone's primary (XFRer), so BIND9 needs `allow-notify` for the API addresses (see `deploy/bind9/named.conf.example`)
 

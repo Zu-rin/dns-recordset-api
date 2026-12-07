@@ -12,6 +12,10 @@ Key design decisions and their rationale. See `architecture.md` for the overall 
 - **Decision**: XFRer builds each zone from the DB on every request. It answers only what secondaries need (SOA queries and AXFR from allowed clients) and refuses everything else. BIND9 pulls zones from it via NOTIFY/SOA/AXFR.
 - **Why**: It relies on standard DNS replication instead of driving BIND9 directly (rndc, nsupdate, file generation). The API stays decoupled from the DNS servers, and any RFC-compliant secondary can be used.
 
+### Catalog zone for zone provisioning
+- **Decision**: XFRer serves a catalog zone (RFC 9432) listing all active zones, and BIND9 is configured with that catalog only. The catalog name is set in the config of API and XFRer, and tenants cannot create zones under it.
+- **Why**: Zones are added to and removed from the secondaries through standard zone transfer, without changing the BIND9 config per zone. Alternatives were driving BIND9 directly (rndc addzone, nsupdate) or generating named.conf, both of which need an agent or credentials on each DNS server and their own retry logic.
+
 ### Async NOTIFY with SOA refresh as fallback
 - **Decision**: After a commit, the API sends DNS NOTIFY to the secondaries asynchronously. A failed NOTIFY is only logged.
 - **Why**: DNS delivery must not block or fail API requests. If a NOTIFY is lost, the secondaries still pick up the change at the next SOA refresh, so a failure delays propagation but never loses data.
@@ -61,8 +65,8 @@ Key design decisions and their rationale. See `architecture.md` for the overall 
 - **Why**: Every field of every type can be expressed (SRV weight/port, CAA flag/tag) without a type-specific schema. Validating on write means invalid data never reaches the zone transfer.
 
 ### Soft delete for zones
-- **Decision**: Deleting a zone sets its status to `DELETED` and bumps its serial. XFRer then serves it as an empty zone. Zone names are unique only among zones that are not deleted. Record sets are deleted physically.
-- **Why**: Zones are tenant-level assets, and keeping the row allows audit and recovery. Serving an empty zone stops resolution right away, while BIND9 still has the zone configured. Record sets are cheap to recreate.
+- **Decision**: Deleting a zone sets its status to `DELETED` and removes it from the catalog zone, so the secondaries delete it. XFRer no longer serves it. Zone names are unique only among zones that are not deleted. Record sets are deleted physically.
+- **Why**: Zones are tenant-level assets, and keeping the row allows audit and recovery. Removing the zone from the secondaries makes them answer REFUSED instead of serving stale data. Record sets are cheap to recreate.
 
 ## Multi-tenancy and Access
 

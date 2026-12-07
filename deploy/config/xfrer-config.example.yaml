@@ -5,6 +5,8 @@
 listen_addr: ":53"            # XFRER_LISTEN_ADDR
 # Clients allowed to query XFRer (the BIND9 secondaries). All clients are allowed when empty.
 allowed_clients: []           # XFRER_ALLOWED_CLIENTS (comma separated)
+# Catalog zone served to secondaries. Must match dns.catalog_zone of the API and the BIND9 config.
+catalog_zone: catalog.dnsaas.internal.  # DNS_CATALOG_ZONE
 
 database:
   driver: postgres            # DB_DRIVER

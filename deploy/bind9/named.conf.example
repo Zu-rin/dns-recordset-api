@@ -1,17 +1,16 @@
 // Example BIND9 secondary configuration for DNSaaS (BIND 9.18+)
-// Place this in /etc/bind/named.conf.local on the BIND9 host.
+//
+// Zones are not listed here. XFRer serves a catalog zone (RFC 9432) that lists
+// all active zones; BIND9 adds each of them as a secondary zone and removes
+// zones that leave the catalog. No change here is needed when zones are added.
 //
 // Requirements on the DNSaaS side:
 // - XFRer must be reachable from this host on UDP and TCP. BIND9 checks the
-//   SOA serial over UDP and transfers the zone (AXFR) over TCP.
+//   SOA serial over UDP and transfers zones (AXFR) over TCP.
 // - allowed_clients of XFRer must include this host's address.
 // - dns.secondary_servers of the API must include this host's address,
 //   so that the API sends NOTIFY here.
-
-// XFRer (hidden primary). Must be an IP address; host names are not accepted.
-primaries xfrer {
-    10.0.1.100 port 53;  // Replace with the actual XFRer address
-};
+// - The catalog zone name must match catalog_zone of the API and XFRer.
 
 // NOTIFY is sent by the API servers, not by XFRer.
 // BIND9 only accepts NOTIFY from the zone's primaries unless listed here.
@@ -19,11 +18,28 @@ acl dnsaas-api {
     10.0.1.0/24;  // Replace with the API servers' addresses
 };
 
-// Add a zone block for each zone managed by DNSaaS.
-zone "example.com" {
+options {
+    // ... existing options ...
+
+    // In options, so that it also applies to zones added from the catalog
+    allow-notify { dnsaas-api; };
+
+    catalog-zones {
+        zone "catalog.dnsaas.internal."
+            // XFRer (hidden primary). Must be an IP address; host names are not accepted.
+            default-primaries { 10.0.1.100 port 53; }  // Replace with the actual XFRer address
+            // Directory for the files of member zones, relative to "directory"
+            zone-directory "catz";
+    };
+};
+
+primaries xfrer {
+    10.0.1.100 port 53;  // Replace with the actual XFRer address
+};
+
+zone "catalog.dnsaas.internal." {
     type secondary;
     primaries { xfrer; };
-    file "/var/cache/bind/db.example.com";
-    allow-notify { dnsaas-api; };
+    file "catalog.dnsaas.internal.db";
     allow-transfer { none; };
 };

@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -11,21 +12,33 @@ import (
 	"github.com/Zu-rin/dns-recordset-api/internal/port/repository"
 )
 
+// ZoneUseCase manages zones. Creating or deleting a zone changes the members of
+// the catalog zone, which is how secondaries learn which zones to serve.
 type ZoneUseCase struct {
-	zoneRepo repository.ZoneRepository
-	notify   zoneNotifier
-	now      func() time.Time
+	zoneRepo    repository.ZoneRepository
+	catalogRepo repository.CatalogRepository
+	txManager   repository.TransactionManager
+	catalogZone string
+	notify      zoneNotifier
+	now         func() time.Time
 }
 
+// catalogZone must be a lowercase FQDN.
 func NewZoneUseCase(
 	zoneRepo repository.ZoneRepository,
+	catalogRepo repository.CatalogRepository,
+	txManager repository.TransactionManager,
 	notifier notifier.Notifier,
+	catalogZone string,
 	logger *slog.Logger,
 ) *ZoneUseCase {
 	return &ZoneUseCase{
-		zoneRepo: zoneRepo,
-		notify:   zoneNotifier{notifier: notifier, logger: logger},
-		now:      time.Now,
+		zoneRepo:    zoneRepo,
+		catalogRepo: catalogRepo,
+		txManager:   txManager,
+		catalogZone: catalogZone,
+		notify:      zoneNotifier{notifier: notifier, logger: logger},
+		now:         time.Now,
 	}
 }
 
@@ -34,9 +47,15 @@ func (u *ZoneUseCase) Create(ctx context.Context, tenantID domain.TenantID, zone
 	if err != nil {
 		return err
 	}
+	if dnsrr.IsWithin(u.catalogZone, name) {
+		return fmt.Errorf("%w: zone name %s is reserved for the catalog zone", domain.ErrInvalidInput, name)
+	}
 	zone.Name = name
 	zone.TenantID = tenantID
-	return u.zoneRepo.Create(ctx, zone)
+
+	return u.changeCatalog(ctx, func(ctx context.Context) error {
+		return u.zoneRepo.Create(ctx, zone)
+	})
 }
 
 func (u *ZoneUseCase) GetByID(ctx context.Context, tenantID domain.TenantID, id domain.ZoneID) (*domain.Zone, error) {
@@ -68,10 +87,30 @@ func (u *ZoneUseCase) Delete(ctx context.Context, tenantID domain.TenantID, id d
 	if err != nil {
 		return err
 	}
-	serial, err := u.zoneRepo.Delete(ctx, id, u.now())
+	if zone.Status != domain.ZoneStatusActive {
+		// Only active zones are catalog members
+		return u.zoneRepo.Delete(ctx, id)
+	}
+	return u.changeCatalog(ctx, func(ctx context.Context) error {
+		return u.zoneRepo.Delete(ctx, id)
+	})
+}
+
+// changeCatalog runs a change of catalog members and the catalog serial bump in one
+// transaction, then notifies secondaries of the new catalog.
+func (u *ZoneUseCase) changeCatalog(ctx context.Context, change func(ctx context.Context) error) error {
+	var serial uint32
+	err := u.txManager.WithTransaction(ctx, func(ctx context.Context) error {
+		if err := change(ctx); err != nil {
+			return err
+		}
+		var err error
+		serial, err = u.catalogRepo.BumpSerial(ctx, u.now())
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	u.notify.zoneChanged(zone.Name, serial)
+	u.notify.zoneChanged(u.catalogZone, serial)
 	return nil
 }

@@ -33,11 +33,14 @@ func main() {
 	defer func() { _ = db.Close() }()
 
 	zoneRepo := postgres.NewZoneRepository(db)
+	catalogRepo := postgres.NewCatalogRepository(db)
 
-	srv := xfrer.NewXFRServer(zoneRepo, &xfrer.Config{
+	srv := xfrer.NewXFRServer(zoneRepo, catalogRepo, &xfrer.Config{
 		ListenAddr:     cfg.ListenAddr,
 		AllowedClients: cfg.AllowedClients,
+		CatalogZone:    cfg.CatalogZone,
 	}, logger)
+	slog.Info("serving catalog zone", "name", cfg.CatalogZone)
 
 	go func() {
 		if err := srv.ListenAndServe(); err != nil {

@@ -23,6 +23,8 @@ log:
 dns:
   # Secondaries that receive DNS NOTIFY. NOTIFY is disabled when empty.
   secondary_servers: []       # DNS_SECONDARY_SERVERS (comma separated)
+  # Catalog zone listing all active zones. Must match catalog_zone of XFRer and the BIND9 config.
+  catalog_zone: catalog.dnsaas.internal.  # DNS_CATALOG_ZONE
 
 # Created or updated as admin tenants on startup. No environment variable.
 admin_tenants: []

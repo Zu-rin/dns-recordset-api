@@ -4,7 +4,23 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
+
+	"github.com/miekg/dns"
 )
+
+// DefaultCatalogZone is the catalog zone name used when none is configured.
+// .internal is reserved for private use, so it never collides with a tenant zone on the Internet.
+const DefaultCatalogZone = "catalog.dnsaas.internal."
+
+// normalizeCatalogZone returns the name as a lowercase FQDN. API and XFRer must use the same name.
+func normalizeCatalogZone(name string) (string, error) {
+	fqdn := dns.Fqdn(strings.ToLower(strings.TrimSpace(name)))
+	if _, ok := dns.IsDomainName(fqdn); !ok || fqdn == "." {
+		return "", fmt.Errorf("invalid catalog zone name %q", name)
+	}
+	return fqdn, nil
+}
 
 type DatabaseConfig struct {
 	Driver   string `yaml:"driver" env:"DB_DRIVER"`

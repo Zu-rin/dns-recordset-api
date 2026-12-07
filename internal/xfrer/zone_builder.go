@@ -23,7 +23,6 @@ func soaRR(zone *domain.Zone) *dns.SOA {
 }
 
 // buildZoneRRs returns the AXFR answer: SOA, all RRs, then SOA again.
-// A deleted zone has no record sets, so it is transferred as an empty zone.
 func (s *XFRServer) buildZoneRRs(ctx context.Context, zone *domain.Zone, recordSets []*domain.RecordSet) []dns.RR {
 	soa := soaRR(zone)
 	rrs := []dns.RR{soa}

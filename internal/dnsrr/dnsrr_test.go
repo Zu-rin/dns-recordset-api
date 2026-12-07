@@ -100,3 +100,20 @@ func TestNormalizeZoneName(t *testing.T) {
 		t.Errorf("root zone should be rejected, got %v", err)
 	}
 }
+
+func TestIsWithin(t *testing.T) {
+	cases := []struct {
+		parent, name string
+		want         bool
+	}{
+		{"catalog.dnsaas.internal.", "catalog.dnsaas.internal.", true},
+		{"catalog.dnsaas.internal.", "a.zones.catalog.dnsaas.internal.", true},
+		{"catalog.dnsaas.internal.", "dnsaas.internal.", false},
+		{"catalog.dnsaas.internal.", "xcatalog.dnsaas.internal.", false},
+	}
+	for _, c := range cases {
+		if got := IsWithin(c.parent, c.name); got != c.want {
+			t.Errorf("IsWithin(%s, %s) = %v, want %v", c.parent, c.name, got, c.want)
+		}
+	}
+}

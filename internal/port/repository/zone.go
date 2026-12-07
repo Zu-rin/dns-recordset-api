@@ -19,14 +19,12 @@ type ZoneRepository interface {
 	// and version. zone receives the new serial, version and updated_at.
 	Update(ctx context.Context, zone *domain.Zone, now time.Time) error
 
-	// Delete marks the zone DELETED and bumps the serial, so secondaries
-	// transfer the now empty zone.
-	Delete(ctx context.Context, id domain.ZoneID, now time.Time) (uint32, error)
+	// Delete marks the zone DELETED. Secondaries remove it when it leaves the catalog zone.
+	Delete(ctx context.Context, id domain.ZoneID) error
 
 	// BumpSerial increments the serial of an active zone and returns it.
 	BumpSerial(ctx context.Context, id domain.ZoneID, now time.Time) (uint32, error)
 
-	// GetForTransfer returns the zone served for name: the active zone, else the
-	// most recently deleted one. Record sets are returned only for an active zone.
+	// GetForTransfer returns the active zone of name and its record sets.
 	GetForTransfer(ctx context.Context, name string) (*domain.Zone, []*domain.RecordSet, error)
 }

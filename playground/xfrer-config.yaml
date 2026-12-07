@@ -2,6 +2,7 @@
 listen_addr: ":53"
 # Empty allows all clients
 allowed_clients: []
+catalog_zone: catalog.dnsaas.internal.
 database:
   host: postgres
   port: 5432

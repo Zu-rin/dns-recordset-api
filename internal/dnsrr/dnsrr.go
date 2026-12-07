@@ -33,6 +33,11 @@ func NormalizeZoneName(name string) (string, error) {
 	return fqdn, nil
 }
 
+// IsWithin reports whether name equals parent or is below it. Both must be FQDNs.
+func IsWithin(parent, name string) bool {
+	return dns.IsSubDomain(parent, name)
+}
+
 // OwnerName returns the FQDN of a record set name ("@" or "" means the zone apex).
 func OwnerName(zoneName, name string) (string, error) {
 	if name == "@" || name == "" {

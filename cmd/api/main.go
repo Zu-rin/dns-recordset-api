@@ -50,6 +50,7 @@ func main() {
 	tenantRepo := postgres.NewTenantRepository(db)
 	zoneRepo := postgres.NewZoneRepository(db)
 	recordSetRepo := postgres.NewRecordSetRepository(db)
+	catalogRepo := postgres.NewCatalogRepository(db)
 	txManager := postgres.NewTransactionManager(db)
 
 	// DNS NOTIFY is disabled when no secondary is configured
@@ -62,7 +63,7 @@ func main() {
 
 	// Use cases
 	tenantUC := usecase.NewTenantUseCase(tenantRepo)
-	zoneUC := usecase.NewZoneUseCase(zoneRepo, zoneNotifier, logger)
+	zoneUC := usecase.NewZoneUseCase(zoneRepo, catalogRepo, txManager, zoneNotifier, cfg.DNS.CatalogZone, logger)
 	recordSetUC := usecase.NewRecordSetUseCase(recordSetRepo, zoneRepo, txManager, zoneNotifier, logger)
 
 	if err := tenantUC.EnsureAdmins(context.Background(), adminTenants(cfg.AdminTenants)); err != nil {

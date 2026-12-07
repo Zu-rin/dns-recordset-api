@@ -79,6 +79,7 @@ func TestLoadAPIInvalid(t *testing.T) {
 		"bad log level":  "log:\n  level: verbose\n",
 		"bad log format": "log:\n  format: xml\n",
 		"bad port":       "database:\n  port: 0\n",
+		"bad catalog":    "dns:\n  catalog_zone: \"a..b\"\n",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -123,7 +124,8 @@ func TestExampleFilesMatchDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("api example: %v", err)
 	}
-	wantAPI := &APIConfig{HTTPAddr: ":8080", Database: DefaultDatabaseConfig(), Log: DefaultLogConfig()}
+	wantAPI := &APIConfig{HTTPAddr: ":8080", Database: DefaultDatabaseConfig(), Log: DefaultLogConfig(),
+		DNS: APIDNSConfig{CatalogZone: DefaultCatalogZone}}
 	if !reflect.DeepEqual(normalize(api), wantAPI) {
 		t.Errorf("api example differs from defaults:\n got %+v\nwant %+v", api, wantAPI)
 	}
@@ -133,7 +135,7 @@ func TestExampleFilesMatchDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("xfrer example: %v", err)
 	}
-	wantXFRer := &XFRerConfig{ListenAddr: ":53", Database: DefaultDatabaseConfig(), Log: DefaultLogConfig()}
+	wantXFRer := &XFRerConfig{ListenAddr: ":53", CatalogZone: DefaultCatalogZone, Database: DefaultDatabaseConfig(), Log: DefaultLogConfig()}
 	if len(xfrer.AllowedClients) == 0 {
 		xfrer.AllowedClients = nil
 	}
@@ -151,4 +153,12 @@ func normalize(c *APIConfig) *APIConfig {
 		c.AdminTenants = nil
 	}
 	return c
+}
+
+func TestCatalogZoneIsNormalized(t *testing.T) {
+	t.Setenv("XFRER_CONFIG_FILE", writeFile(t, "catalog_zone: Catalog.Example.Internal\n"))
+	cfg, _, err := LoadXFRer()
+	if err != nil || cfg.CatalogZone != "catalog.example.internal." {
+		t.Errorf("catalog zone = %q, err = %v", cfg.CatalogZone, err)
+	}
 }

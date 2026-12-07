@@ -11,6 +11,7 @@ log:
   format: json
 dns:
   secondary_servers: ["bind9:53"]
+  catalog_zone: catalog.dnsaas.internal.
 admin_tenants:
   - id: 00000000-0000-7000-8000-000000000001
     name: admin

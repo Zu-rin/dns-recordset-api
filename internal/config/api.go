@@ -22,6 +22,8 @@ type APIConfig struct {
 type APIDNSConfig struct {
 	// Secondaries that receive DNS NOTIFY. NOTIFY is disabled when empty.
 	SecondaryServers []string `yaml:"secondary_servers" env:"DNS_SECONDARY_SERVERS" envSeparator:","`
+	// Catalog zone that lists all active zones. Must match catalog_zone of XFRer.
+	CatalogZone string `yaml:"catalog_zone" env:"DNS_CATALOG_ZONE"`
 }
 
 type AdminTenantConfig struct {
@@ -37,6 +39,7 @@ func LoadAPI() (*APIConfig, string, error) {
 		HTTPAddr: ":8080",
 		Database: DefaultDatabaseConfig(),
 		Log:      DefaultLogConfig(),
+		DNS:      APIDNSConfig{CatalogZone: DefaultCatalogZone},
 	}
 	path, err := load(cfg, "API_CONFIG_FILE", DefaultAPIConfigFile)
 	if err != nil {
@@ -55,6 +58,12 @@ func (c *APIConfig) validate() error {
 	if err := c.Log.validate(); err != nil {
 		return err
 	}
+	catalog, err := normalizeCatalogZone(c.DNS.CatalogZone)
+	if err != nil {
+		return fmt.Errorf("dns.catalog_zone: %w", err)
+	}
+	c.DNS.CatalogZone = catalog
+
 	ids := map[string]bool{}
 	names := map[string]bool{}
 	for i, t := range c.AdminTenants {

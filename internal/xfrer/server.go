@@ -15,8 +15,11 @@ import (
 
 // XFRServer is the hidden primary. It answers only what secondaries need:
 // SOA queries (UDP/TCP) to check the serial, and AXFR (TCP) to transfer the zone.
+// It serves the active zones and the catalog zone that lists them.
 type XFRServer struct {
 	zoneRepo       repository.ZoneRepository
+	catalogRepo    repository.CatalogRepository
+	catalogZone    string
 	servers        []*dns.Server
 	allowedClients map[string]bool
 	logger         *slog.Logger
@@ -25,11 +28,15 @@ type XFRServer struct {
 type Config struct {
 	ListenAddr     string
 	AllowedClients []string
+	// CatalogZone must be a lowercase FQDN.
+	CatalogZone string
 }
 
-func NewXFRServer(zoneRepo repository.ZoneRepository, cfg *Config, logger *slog.Logger) *XFRServer {
+func NewXFRServer(zoneRepo repository.ZoneRepository, catalogRepo repository.CatalogRepository, cfg *Config, logger *slog.Logger) *XFRServer {
 	s := &XFRServer{
 		zoneRepo:       zoneRepo,
+		catalogRepo:    catalogRepo,
+		catalogZone:    cfg.CatalogZone,
 		allowedClients: make(map[string]bool),
 		logger:         logger,
 	}
@@ -102,7 +109,7 @@ func (s *XFRServer) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 
 func (s *XFRServer) serveSOA(w dns.ResponseWriter, r *dns.Msg, zoneName string) {
 	ctx := context.Background()
-	zone, _, err := s.zoneRepo.GetForTransfer(ctx, zoneName)
+	soa, err := s.loadSOA(ctx, zoneName)
 	if err != nil {
 		s.replyLookupError(w, r, zoneName, err)
 		return
@@ -111,20 +118,20 @@ func (s *XFRServer) serveSOA(w dns.ResponseWriter, r *dns.Msg, zoneName string) 
 	m := new(dns.Msg)
 	m.SetReply(r)
 	m.Authoritative = true
-	m.Answer = []dns.RR{soaRR(zone)}
+	m.Answer = []dns.RR{soa}
 	_ = w.WriteMsg(m)
 }
 
 func (s *XFRServer) serveAXFR(w dns.ResponseWriter, r *dns.Msg, zoneName, client string) {
 	ctx := context.Background()
-	zone, recordSets, err := s.zoneRepo.GetForTransfer(ctx, zoneName)
+	rrs, err := s.loadZoneRRs(ctx, zoneName)
 	if err != nil {
 		s.replyLookupError(w, r, zoneName, err)
 		return
 	}
-	s.logger.Info("AXFR", "zone", zoneName, "serial", zone.SOASerial, "status", zone.Status, "client", client)
+	s.logger.Info("AXFR", "zone", zoneName, "serial", rrs[0].(*dns.SOA).Serial, "client", client)
 
-	chunks := chunkRRs(s.buildZoneRRs(ctx, zone, recordSets), axfrMessageBytes)
+	chunks := chunkRRs(rrs, axfrMessageBytes)
 	ch := make(chan *dns.Envelope, len(chunks))
 	for _, rrs := range chunks {
 		ch <- &dns.Envelope{RR: rrs}
@@ -134,6 +141,37 @@ func (s *XFRServer) serveAXFR(w dns.ResponseWriter, r *dns.Msg, zoneName, client
 	if err := new(dns.Transfer).Out(w, r, ch); err != nil {
 		s.logger.Error("AXFR transfer failed", "zone", zoneName, "error", err)
 	}
+}
+
+func (s *XFRServer) loadSOA(ctx context.Context, zoneName string) (*dns.SOA, error) {
+	if zoneName == s.catalogZone {
+		serial, err := s.catalogRepo.GetSerial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return catalogSOA(zoneName, serial), nil
+	}
+	zone, _, err := s.zoneRepo.GetForTransfer(ctx, zoneName)
+	if err != nil {
+		return nil, err
+	}
+	return soaRR(zone), nil
+}
+
+// loadZoneRRs returns the AXFR answer, which starts and ends with the SOA.
+func (s *XFRServer) loadZoneRRs(ctx context.Context, zoneName string) ([]dns.RR, error) {
+	if zoneName == s.catalogZone {
+		serial, members, err := s.catalogRepo.GetForTransfer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return buildCatalogRRs(zoneName, serial, members), nil
+	}
+	zone, recordSets, err := s.zoneRepo.GetForTransfer(ctx, zoneName)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildZoneRRs(ctx, zone, recordSets), nil
 }
 
 func (s *XFRServer) replyLookupError(w dns.ResponseWriter, r *dns.Msg, zoneName string, err error) {

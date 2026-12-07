@@ -19,12 +19,20 @@ const (
 )
 
 type fakeZoneRepo struct {
-	zone   *domain.Zone
-	serial uint32
-	bumps  int
+	zone      *domain.Zone
+	serial    uint32
+	bumps     int
+	createErr error
 }
 
-func (f *fakeZoneRepo) Create(context.Context, *domain.Zone) error { return nil }
+func (f *fakeZoneRepo) Create(_ context.Context, zone *domain.Zone) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	zone.ID = "zone-new"
+	zone.Status = domain.ZoneStatusActive
+	return nil
+}
 func (f *fakeZoneRepo) GetByID(_ context.Context, id domain.ZoneID) (*domain.Zone, error) {
 	if f.zone == nil || f.zone.ID != id {
 		return nil, domain.ErrNotFound
@@ -47,10 +55,9 @@ func (f *fakeZoneRepo) Update(_ context.Context, zone *domain.Zone, _ time.Time)
 	zone.Version++
 	return nil
 }
-func (f *fakeZoneRepo) Delete(context.Context, domain.ZoneID, time.Time) (uint32, error) {
-	f.serial++
+func (f *fakeZoneRepo) Delete(context.Context, domain.ZoneID) error {
 	f.zone.Status = domain.ZoneStatusDeleted
-	return f.serial, nil
+	return nil
 }
 func (f *fakeZoneRepo) BumpSerial(context.Context, domain.ZoneID, time.Time) (uint32, error) {
 	f.bumps++
@@ -59,6 +66,17 @@ func (f *fakeZoneRepo) BumpSerial(context.Context, domain.ZoneID, time.Time) (ui
 }
 func (f *fakeZoneRepo) GetForTransfer(context.Context, string) (*domain.Zone, []*domain.RecordSet, error) {
 	return nil, nil, domain.ErrNotFound
+}
+
+type fakeCatalogRepo struct{ serial uint32 }
+
+func (f *fakeCatalogRepo) BumpSerial(context.Context, time.Time) (uint32, error) {
+	f.serial++
+	return f.serial, nil
+}
+func (f *fakeCatalogRepo) GetSerial(context.Context) (uint32, error) { return f.serial, nil }
+func (f *fakeCatalogRepo) GetForTransfer(context.Context) (uint32, []domain.CatalogMember, error) {
+	return f.serial, nil, nil
 }
 
 type fakeRecordSetRepo struct {
@@ -134,7 +152,10 @@ func (f *fakeNotifier) expectNone(t *testing.T) {
 	}
 }
 
+const catalogZone = "catalog.dnsaas.internal."
+
 type fixture struct {
+	catalog  *fakeCatalogRepo
 	zones    *fakeZoneRepo
 	sets     *fakeRecordSetRepo
 	notifier *fakeNotifier
@@ -144,6 +165,7 @@ type fixture struct {
 
 func newFixture() *fixture {
 	f := &fixture{
+		catalog: &fakeCatalogRepo{serial: 500},
 		zones: &fakeZoneRepo{
 			zone:   &domain.Zone{ID: zoneID, TenantID: tenantA, Name: "example.com.", Status: domain.ZoneStatusActive, Version: 3},
 			serial: 100,
@@ -155,7 +177,7 @@ func newFixture() *fixture {
 		notifier: &fakeNotifier{ch: make(chan notification, 4)},
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	f.zoneUC = NewZoneUseCase(f.zones, f.notifier, logger)
+	f.zoneUC = NewZoneUseCase(f.zones, f.catalog, passthroughTx{}, f.notifier, catalogZone, logger)
 	f.rsUC = NewRecordSetUseCase(f.sets, f.zones, passthroughTx{}, f.notifier, logger)
 	return f
 }
@@ -238,14 +260,56 @@ func TestZoneUpdateUsesClientVersion(t *testing.T) {
 	f.notifier.expect(t, notification{"example.com.", 101})
 }
 
-func TestZoneDeleteNotifiesAndHidesZone(t *testing.T) {
+func TestZoneDeleteNotifiesCatalogAndHidesZone(t *testing.T) {
 	f := newFixture()
 	if err := f.zoneUC.Delete(context.Background(), tenantA, zoneID); err != nil {
 		t.Fatalf("Delete() error = %v", err)
 	}
-	f.notifier.expect(t, notification{"example.com.", 101})
+	// Secondaries remove the zone when it leaves the catalog, so only the catalog is notified
+	f.notifier.expect(t, notification{catalogZone, 501})
+	f.notifier.expectNone(t)
 
 	if _, err := f.zoneUC.GetByID(context.Background(), tenantA, zoneID); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("GetByID() after delete error = %v, want ErrNotFound", err)
 	}
+}
+
+func TestZoneCreateNotifiesCatalog(t *testing.T) {
+	f := newFixture()
+	zone := &domain.Zone{Name: "Example.ORG"}
+	if err := f.zoneUC.Create(context.Background(), tenantA, zone); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if zone.Name != "example.org." || zone.TenantID != tenantA {
+		t.Errorf("zone = %+v", zone)
+	}
+	f.notifier.expect(t, notification{catalogZone, 501})
+}
+
+func TestZoneCreateRejectsCatalogName(t *testing.T) {
+	for _, name := range []string{"catalog.dnsaas.internal.", "x.zones.catalog.dnsaas.internal."} {
+		f := newFixture()
+		err := f.zoneUC.Create(context.Background(), tenantA, &domain.Zone{Name: name})
+		if !errors.Is(err, domain.ErrInvalidInput) {
+			t.Errorf("Create(%s) error = %v, want ErrInvalidInput", name, err)
+		}
+		if f.catalog.serial != 500 {
+			t.Error("catalog serial must not change on a rejected request")
+		}
+	}
+	// A sibling of the catalog zone is a normal zone
+	f := newFixture()
+	if err := f.zoneUC.Create(context.Background(), tenantA, &domain.Zone{Name: "dnsaas.internal."}); err != nil {
+		t.Errorf("Create(dnsaas.internal.) error = %v", err)
+	}
+}
+
+func TestZoneCreateFailureDoesNotNotify(t *testing.T) {
+	f := newFixture()
+	f.zones.createErr = domain.ErrConflict
+	err := f.zoneUC.Create(context.Background(), tenantA, &domain.Zone{Name: "example.org."})
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("Create() error = %v, want ErrConflict", err)
+	}
+	f.notifier.expectNone(t)
 }
