@@ -4,8 +4,8 @@
 // Requirements on the DNSaaS side:
 // - XFRer must be reachable from this host on UDP and TCP. BIND9 checks the
 //   SOA serial over UDP and transfers the zone (AXFR) over TCP.
-// - XFRER_ALLOWED_CLIENTS must include this host's address.
-// - DNS_SECONDARY_SERVERS of the API must include this host's address,
+// - allowed_clients of XFRer must include this host's address.
+// - dns.secondary_servers of the API must include this host's address,
 //   so that the API sends NOTIFY here.
 
 // XFRer (hidden primary). Must be an IP address; host names are not accepted.

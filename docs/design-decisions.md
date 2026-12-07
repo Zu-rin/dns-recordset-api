@@ -75,10 +75,14 @@ Key design decisions and their rationale. See `architecture.md` for the overall 
 - **Why**: It keeps authentication out of the core design for now. The header can later be replaced with JWT or similar without changing the use cases.
 
 ### Admin tenants from a config file
-- **Decision**: The API registers the admin tenants listed in its YAML config file on every startup. Unknown keys in the file are rejected.
-- **Why**: Admin routes need an admin tenant, so the first one cannot be created through the API. Keeping admins in the deployment config makes them reproducible without manual DB access, and rejecting unknown keys keeps a misspelled key from silently leaving no admin.
+- **Decision**: The API registers the admin tenants listed in its config file on every startup.
+- **Why**: Admin routes need an admin tenant, so the first one cannot be created through the API. Keeping admins in the deployment config makes them reproducible without manual DB access.
 
 ## Delivery
+
+### Config files with environment variable overrides
+- **Decision**: API and XFRer read a YAML config file, and environment variables override its values. Unknown keys are rejected. migrate reads environment variables only.
+- **Why**: A file keeps all settings of a deployment in one reviewable place, including structured values such as admin tenants. Environment variables remain for secrets, which should come from a secret store instead of the file, and for per-environment overrides. Rejecting unknown keys keeps a misspelled key from being silently ignored.
 
 ### Container images only
 - **Decision**: The build output is container images (API, XFRer, migrate). Kubernetes manifests are out of scope.

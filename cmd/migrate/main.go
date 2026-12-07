@@ -19,7 +19,8 @@ func main() {
 	steps := flag.Int("steps", 0, "number of migrations to apply (0 = all)")
 	flag.Parse()
 
-	var cfg config.DatabaseConfig
+	// One-shot job, so it is configured by environment variables only
+	cfg := config.DefaultDatabaseConfig()
 	if err := env.Parse(&cfg); err != nil {
 		log.Fatalf("failed to parse config: %v", err)
 	}

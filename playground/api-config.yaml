@@ -1,4 +1,16 @@
-# API config file for the playground (mounted at API_CONFIG_FILE)
+# API config for the playground. The password is passed by DB_PASSWORD.
+http_addr: ":8080"
+database:
+  host: postgres
+  port: 5432
+  user: dnsaas
+  name: dnsaas
+  ssl_mode: disable
+log:
+  level: info
+  format: json
+dns:
+  secondary_servers: ["bind9:53"]
 admin_tenants:
   - id: 00000000-0000-7000-8000-000000000001
     name: admin

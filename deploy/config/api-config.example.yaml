@@ -1,0 +1,31 @@
+# API config file. Read from API_CONFIG_FILE, or /etc/dnsaas/api-config.yaml when it is not set.
+# Precedence: built-in defaults < this file < environment variables.
+# Values shown are the defaults. The environment variable that overrides each key is noted on the right.
+
+http_addr: ":8080"            # HTTP_ADDR
+
+database:
+  driver: postgres            # DB_DRIVER
+  host: localhost             # DB_HOST
+  port: 5432                  # DB_PORT
+  user: dnsaas                # DB_USER
+  # Pass the password by DB_PASSWORD (e.g. from a Kubernetes Secret) instead of writing it here
+  password: ""                # DB_PASSWORD
+  name: dnsaas                # DB_NAME
+  ssl_mode: disable           # DB_SSL_MODE (disable, require, verify-ca, verify-full)
+  max_conns: 25               # DB_MAX_CONNS
+  max_idle_conns: 5           # DB_MAX_IDLE_CONNS
+
+log:
+  level: info                 # LOG_LEVEL (debug, info, warn, error)
+  format: json                # LOG_FORMAT (json, text)
+
+dns:
+  # Secondaries that receive DNS NOTIFY. NOTIFY is disabled when empty.
+  secondary_servers: []       # DNS_SECONDARY_SERVERS (comma separated)
+
+# Created or updated as admin tenants on startup. No environment variable.
+admin_tenants: []
+#  - id: 00000000-0000-7000-8000-000000000001
+#    name: admin
+#    description: Super Admin

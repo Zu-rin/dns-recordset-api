@@ -1,0 +1,13 @@
+# XFRer config for the playground. The password is passed by DB_PASSWORD.
+listen_addr: ":53"
+# Empty allows all clients
+allowed_clients: []
+database:
+  host: postgres
+  port: 5432
+  user: dnsaas
+  name: dnsaas
+  ssl_mode: disable
+log:
+  level: info
+  format: json

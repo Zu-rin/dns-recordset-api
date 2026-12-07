@@ -76,9 +76,10 @@ migrations/postgres/                  # SQL migrations
 playground/                           # Docker Compose E2E environment
   docker-compose.yaml
   bind9/named.conf
-  api-config.yaml                     # API config file (admin tenants)
+  api-config.yaml, xfrer-config.yaml  # Config files
   e2e_test.py
 deploy/bind9/                         # BIND9 config example
+deploy/config/                        # Config file examples (all keys, defaults, env names)
 ```
 
 ## Domain Model
@@ -159,9 +160,7 @@ A mismatch returns 409. Record set changes do not change the zone version.
 
 Shared DB + row-level filtering via `tenant_id`. Auth placeholder: `X-Tenant-ID` header, replaceable with JWT middleware.
 
-Admin routes require an existing admin tenant. On startup the API reads `admin_tenants` from the YAML file at `API_CONFIG_FILE` (default `/etc/dnsaas/api-config.yaml`) and creates them, or overwrites name, description and `is_admin` of the tenant with the same ID. Admin tenants not in the file are left unchanged.
-
-If the file does not exist, the API logs a warning and starts without registering admins when the default path is used, and fails to start when `API_CONFIG_FILE` is set.
+Admin routes require an existing admin tenant. On startup the API reads `admin_tenants` from its config file and creates them, or overwrites name, description and `is_admin` of the tenant with the same ID. Admin tenants not in the file are left unchanged.
 
 ```yaml
 admin_tenants:
@@ -187,9 +186,26 @@ Library: **miekg/dns**
 ## DNS NOTIFY
 
 - Post-commit async goroutine in usecase layer, 5s timeout
-- UDP NOTIFY with SOA serial to all servers in `DNS_SECONDARY_SERVERS` (disabled when empty)
+- UDP NOTIFY with SOA serial to all servers in `dns.secondary_servers` (disabled when empty)
 - Failure (including non-NOERROR rcode) logged, BIND9 SOA refresh as fallback
 - NOTIFY comes from the API, not from the zone's primary (XFRer), so BIND9 needs `allow-notify` for the API addresses (see `deploy/bind9/named.conf.example`)
+
+## Configuration
+
+API and XFRer read a YAML config file, then apply environment variables on top.
+Precedence: built-in defaults < config file < environment variables.
+
+| | Config file | Path variable |
+|---|---|---|
+| API | `/etc/dnsaas/api-config.yaml` | `API_CONFIG_FILE` |
+| XFRer | `/etc/dnsaas/xfrer-config.yaml` | `XFRER_CONFIG_FILE` |
+
+- `deploy/config/*.example.yaml` lists every key with its default and the environment variable that overrides it
+- If the file does not exist, the process logs a warning and starts with defaults and environment variables when the default path is used, and fails to start when the path variable is set
+- Unknown keys and invalid values stop the process on startup
+- An environment variable set to an empty string does not override the file
+- Secrets such as `DB_PASSWORD` should be passed by environment variables (e.g. from a Kubernetes Secret), not written in the file
+- migrate is a one-shot job and reads environment variables only (`DB_*`)
 
 ## Tech Stack
 
@@ -200,7 +216,7 @@ Library: **miekg/dns**
 | DB | jmoiron/sqlx + jackc/pgx v5 |
 | DNS | miekg/dns |
 | Migration | golang-migrate/migrate v4 |
-| Config | caarlos0/env v11 (env), gopkg.in/yaml.v3 (API config file) |
+| Config | gopkg.in/yaml.v3 (config file), caarlos0/env v11 (env overrides) |
 | Logging | log/slog (stdlib) |
 | UUID | google/uuid (v7) |
 

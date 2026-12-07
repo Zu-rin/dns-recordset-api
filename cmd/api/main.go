@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/caarlos0/env/v11"
 	"github.com/labstack/echo/v4"
 	echoMiddleware "github.com/labstack/echo/v4/middleware"
 
@@ -27,13 +25,17 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
-
-	var cfg config.APIConfig
-	if err := env.Parse(&cfg); err != nil {
-		slog.Error("failed to parse config", "error", err)
+	cfg, configFile, err := config.LoadAPI()
+	if err != nil {
+		slog.Error("failed to load config", "error", err)
 		os.Exit(1)
+	}
+	logger := cfg.Log.NewLogger()
+	slog.SetDefault(logger)
+	if configFile == "" {
+		slog.Warn("config file not found, using defaults and environment variables", "path", config.DefaultAPIConfigFile)
+	} else {
+		slog.Info("config file loaded", "path", configFile)
 	}
 
 	// Database
@@ -52,10 +54,10 @@ func main() {
 
 	// DNS NOTIFY is disabled when no secondary is configured
 	var zoneNotifier notifier.Notifier
-	if secondaries := nonEmpty(cfg.Secondaries); len(secondaries) > 0 {
+	if secondaries := nonEmpty(cfg.DNS.SecondaryServers); len(secondaries) > 0 {
 		zoneNotifier = dnsnotify.NewDNSNotifier(secondaries, logger)
 	} else {
-		slog.Warn("DNS_SECONDARY_SERVERS is empty, DNS NOTIFY disabled")
+		slog.Warn("dns.secondary_servers is empty, DNS NOTIFY disabled")
 	}
 
 	// Use cases
@@ -63,25 +65,14 @@ func main() {
 	zoneUC := usecase.NewZoneUseCase(zoneRepo, zoneNotifier, logger)
 	recordSetUC := usecase.NewRecordSetUseCase(recordSetRepo, zoneRepo, txManager, zoneNotifier, logger)
 
-	// Admin tenants from the config file.
-	// A missing file is an error only when API_CONFIG_FILE is set explicitly.
-	configFile := cfg.ConfigFile
-	if configFile == "" {
-		configFile = config.DefaultAPIConfigFile
-	}
-	fileCfg, err := config.LoadAPIFile(configFile)
-	switch {
-	case err == nil:
-		if err := tenantUC.EnsureAdmins(context.Background(), adminTenants(fileCfg)); err != nil {
-			slog.Error("failed to register admin tenants", "error", err)
-			os.Exit(1)
-		}
-		slog.Info("admin tenants registered", "path", configFile, "count", len(fileCfg.AdminTenants))
-	case cfg.ConfigFile == "" && errors.Is(err, fs.ErrNotExist):
-		slog.Warn("config file not found, no admin tenant is registered", "path", configFile)
-	default:
-		slog.Error("failed to load config file", "path", configFile, "error", err)
+	if err := tenantUC.EnsureAdmins(context.Background(), adminTenants(cfg.AdminTenants)); err != nil {
+		slog.Error("failed to register admin tenants", "error", err)
 		os.Exit(1)
+	}
+	if len(cfg.AdminTenants) == 0 {
+		slog.Warn("no admin tenant is configured")
+	} else {
+		slog.Info("admin tenants registered", "count", len(cfg.AdminTenants))
 	}
 
 	// Handler
@@ -142,9 +133,9 @@ func main() {
 	slog.Info("server stopped")
 }
 
-func adminTenants(cfg *config.APIFileConfig) []*domain.Tenant {
-	tenants := make([]*domain.Tenant, len(cfg.AdminTenants))
-	for i, t := range cfg.AdminTenants {
+func adminTenants(configured []config.AdminTenantConfig) []*domain.Tenant {
+	tenants := make([]*domain.Tenant, len(configured))
+	for i, t := range configured {
 		tenants[i] = &domain.Tenant{ID: domain.TenantID(t.ID), Name: t.Name, Description: t.Description, IsAdmin: true}
 	}
 	return tenants

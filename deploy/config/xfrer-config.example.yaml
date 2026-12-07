@@ -1,0 +1,23 @@
+# XFRer config file. Read from XFRER_CONFIG_FILE, or /etc/dnsaas/xfrer-config.yaml when it is not set.
+# Precedence: built-in defaults < this file < environment variables.
+# Values shown are the defaults. The environment variable that overrides each key is noted on the right.
+
+listen_addr: ":53"            # XFRER_LISTEN_ADDR
+# Clients allowed to query XFRer (the BIND9 secondaries). All clients are allowed when empty.
+allowed_clients: []           # XFRER_ALLOWED_CLIENTS (comma separated)
+
+database:
+  driver: postgres            # DB_DRIVER
+  host: localhost             # DB_HOST
+  port: 5432                  # DB_PORT
+  user: dnsaas                # DB_USER
+  # Pass the password by DB_PASSWORD (e.g. from a Kubernetes Secret) instead of writing it here
+  password: ""                # DB_PASSWORD
+  name: dnsaas                # DB_NAME
+  ssl_mode: disable           # DB_SSL_MODE (disable, require, verify-ca, verify-full)
+  max_conns: 25               # DB_MAX_CONNS
+  max_idle_conns: 5           # DB_MAX_IDLE_CONNS
+
+log:
+  level: info                 # LOG_LEVEL (debug, info, warn, error)
+  format: json                # LOG_FORMAT (json, text)

@@ -6,21 +6,23 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/caarlos0/env/v11"
-
 	"github.com/Zu-rin/dns-recordset-api/internal/adapter/postgres"
 	"github.com/Zu-rin/dns-recordset-api/internal/config"
 	"github.com/Zu-rin/dns-recordset-api/internal/xfrer"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
-
-	var cfg config.XFRerConfig
-	if err := env.Parse(&cfg); err != nil {
-		slog.Error("failed to parse config", "error", err)
+	cfg, configFile, err := config.LoadXFRer()
+	if err != nil {
+		slog.Error("failed to load config", "error", err)
 		os.Exit(1)
+	}
+	logger := cfg.Log.NewLogger()
+	slog.SetDefault(logger)
+	if configFile == "" {
+		slog.Warn("config file not found, using defaults and environment variables", "path", config.DefaultXFRerConfigFile)
+	} else {
+		slog.Info("config file loaded", "path", configFile)
 	}
 
 	db, err := postgres.NewDB(cfg.Database)
