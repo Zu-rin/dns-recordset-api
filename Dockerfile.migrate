@@ -6,7 +6,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -o /migrate ./cmd/migrate
 
-FROM alpine:3.20
+FROM alpine:3.25
 COPY --from=builder /migrate /migrate
 COPY migrations /migrations
 ENTRYPOINT ["/migrate"]
