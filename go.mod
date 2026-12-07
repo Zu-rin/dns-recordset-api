@@ -1,6 +1,6 @@
 module github.com/Zu-rin/dns-recordset-api
 
-go 1.25.6
+go 1.27.0
 
 require (
 	github.com/caarlos0/env/v11 v11.4.1
